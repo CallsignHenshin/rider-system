@@ -66,8 +66,8 @@ namespace rcats::input
 		void OnAnalogButton(std::uint32_t a_key, float a_value, double a_now);
 		// Left stick, each axis in [-1, 1], +y = forward.
 		void OnLeftStick(float a_x, float a_y, double a_now);
-		// Call once per frame: turns a held Attack into a power attack, and drops any hold
-		// whose repeat events stopped arriving (its release was lost, e.g. to a menu).
+		// Call once per frame: drops any hold whose repeat events stopped arriving (its release
+		// was lost, e.g. to a menu). Hold-to-power fires on Attack's held repeats, not here.
 		void Update(double a_now);
 
 		[[nodiscard]] Direction CurrentDirection(double a_now) const;
@@ -92,6 +92,7 @@ namespace rcats::input
 		};
 
 		void ExpireStaleHolds(double a_now);
+		void CheckPowerHold(double a_now);
 
 		static bool Matches(const KeyList& a_list, std::uint32_t a_key) noexcept;
 		std::optional<Direction> DirectionFor(std::uint32_t a_key) const noexcept;

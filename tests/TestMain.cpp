@@ -239,7 +239,7 @@ namespace
 		f.layer.OnButton(LMB, true, 1.00);
 		f.layer.OnButton(LMB, true, 1.20);  // held repeat, below threshold
 		CHECK(f.events.empty());
-		f.layer.Update(1.31);               // crosses 300 ms
+		f.layer.OnButton(LMB, true, 1.31);  // held repeat crosses 300 ms
 		f.layer.OnButton(LMB, true, 1.40);
 		f.layer.OnButton(LMB, false, 1.50); // release swallowed
 		CHECK(f.events.size() == 1);
@@ -258,7 +258,7 @@ namespace
 			t += 10.0;
 			f.layer.OnButton(key, true, t);
 			f.layer.OnButton(LMB, true, t + 0.01);
-			f.layer.Update(t + 0.40);
+			f.layer.OnButton(LMB, true, t + 0.40);  // held repeat past 300 ms
 			f.layer.OnButton(LMB, false, t + 0.45);
 			f.layer.OnButton(key, false, t + 0.50);
 		}
@@ -403,6 +403,19 @@ namespace
 		f.layer.Update(5.0);  // repeats stopped without a release
 		CHECK(!f.layer.IsBlocking());
 		CHECK(f.blocks.size() == 2 && !f.blocks[1].active);
+	}
+
+	TEST(InputLostReleaseNeverBecomesPowerAttack)
+	{
+		// In-game 2026-12-04: Mouse1 pressed at the main menu, release and repeats lost.
+		InputFixture f;
+		f.layer.OnButton(LMB, true, 1.00);
+		f.layer.Update(1.31);  // per-frame ticks past the hold time, but no held repeats
+		f.layer.Update(1.45);
+		CHECK(f.events.empty());
+		f.layer.Update(1.60);  // and then the hold expires
+		f.layer.OnButton(LMB, false, 1.70);
+		CHECK(f.events.empty());
 	}
 
 	TEST(InputBufferExpiresAndConsumes)

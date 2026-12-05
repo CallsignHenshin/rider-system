@@ -116,7 +116,7 @@ namespace rcats::input
 					_powerFiredThisHold = false;
 					_attackPressedAt = a_now;
 				}
-				Update(a_now);
+				CheckPowerHold(a_now);
 			} else if (_attackHeld) {
 				_attackHeld = false;
 				if (!_powerFiredThisHold) {
@@ -170,8 +170,16 @@ namespace rcats::input
 
 	void InputLayer::Update(double a_now)
 	{
+		// Only expiry here. The power attack is never fired from the per-frame tick: a menu
+		// click's lost release (seen in-game 2026-12-04, Mouse1 at the main menu) would then
+		// turn into a bogus power attack 300 ms later, before the 500 ms stale check drops it.
 		ExpireStaleHolds(a_now);
+	}
 
+	void InputLayer::CheckPowerHold(double a_now)
+	{
+		// Called on a held repeat of Attack, i.e. the engine has just confirmed the button is
+		// still down. Costs at most one frame against the configured hold time.
 		// A dedicated PowerAttack key replaces hold-to-power entirely.
 		if (!_config.powerAttack.empty()) {
 			return;
