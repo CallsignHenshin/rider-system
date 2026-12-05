@@ -1,4 +1,5 @@
 // Minimal dependency-free test runner for the engine-free core.
+#include "anim/AnimReplacer.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
 #include "core/Keys.h"
@@ -417,6 +418,149 @@ namespace
 		const auto first = f.layer.ConsumeBuffered(2.10);
 		CHECK(first.has_value() && first->action == Action::kLightAttack);
 		CHECK(!f.layer.ConsumeBuffered(2.11).has_value());
+	}
+
+	// ---- AnimReplacer -------------------------------------------------------
+
+	using anim::AnimContext;
+	using anim::Slot;
+	using anim::State;
+	using anim::WeaponClass;
+
+	constexpr std::string_view kRules = R"(
+; comment
+[PunchAny]
+Slot = LightAttack
+Clip = a/any.hkx
+
+[PunchForward]
+Slot      = LightAttack
+Direction = Forward, Left
+Weapon    = Unarmed
+Priority  = 5
+Clip      = fwd.hkx
+
+[PunchForwardTie]
+Slot      = LightAttack
+Direction = Forward
+Priority  = 5
+Clip      = tie.hkx
+
+[SneakPower]
+Slot     = PowerAttack
+State    = Sneaking, !InAir
+Form     = Rider
+Clip     = sneak.hkx
+
+[Off]
+Enabled = 0
+Slot    = Block
+Clip    = off.hkx
+)";
+
+	AnimContext Ctx(Slot a_slot, Direction a_dir, WeaponClass a_weapon = WeaponClass::kUnarmed)
+	{
+		AnimContext ctx;
+		ctx.slot = a_slot;
+		ctx.direction = a_dir;
+		ctx.weapon = a_weapon;
+		return ctx;
+	}
+
+	TEST(AnimRulesParse)
+	{
+		const auto r = anim::ParseAnimRules(kRules, "test.ini");
+		CHECK(r.warnings.empty());
+		CHECK(r.rules.size() == 4);  // [Off] is disabled
+		CHECK(r.rules[0].clip == R"(a\any.hkx)");  // slashes normalised for the engine
+		CHECK(r.rules[1].directions.size() == 2);
+		CHECK(r.rules[3].requiredStates == anim::Bit(State::kSneaking));
+		CHECK(r.rules[3].forbiddenStates == anim::Bit(State::kInAir));
+		CHECK(r.rules[3].source == "test.ini");
+	}
+
+	TEST(AnimRulesResolvePriorityAndTies)
+	{
+		const auto rules = anim::ParseAnimRules(kRules, "test.ini").rules;
+		// Forward unarmed: PunchForward and PunchForwardTie both priority 5, first defined wins.
+		auto* rule = anim::Resolve(rules, Ctx(Slot::kLightAttack, Direction::kForward));
+		CHECK(rule && rule->name == "PunchForward");
+		// Forward with an unknown weapon: PunchForward needs Unarmed, so the tie rule wins.
+		rule = anim::Resolve(rules, Ctx(Slot::kLightAttack, Direction::kForward, WeaponClass::kUnknown));
+		CHECK(rule && rule->name == "PunchForwardTie");
+		// Back: only the catch-all matches.
+		rule = anim::Resolve(rules, Ctx(Slot::kLightAttack, Direction::kBack));
+		CHECK(rule && rule->name == "PunchAny");
+		// No block rule is enabled: vanilla.
+		CHECK(anim::Resolve(rules, Ctx(Slot::kBlock, Direction::kNeutral)) == nullptr);
+	}
+
+	TEST(AnimRulesStatesAndTags)
+	{
+		const auto rules = anim::ParseAnimRules(kRules, "test.ini").rules;
+		auto ctx = Ctx(Slot::kPowerAttack, Direction::kNeutral);
+		ctx.form = "rider";  // tags compare case-insensitively
+		CHECK(anim::Resolve(rules, ctx) == nullptr);  // not sneaking
+		ctx.states = anim::Bit(State::kSneaking);
+		CHECK(anim::Resolve(rules, ctx) != nullptr);
+		ctx.states |= anim::Bit(State::kInAir);
+		CHECK(anim::Resolve(rules, ctx) == nullptr);  // forbidden state
+		ctx.states = anim::Bit(State::kSneaking);
+		ctx.form.clear();
+		CHECK(anim::Resolve(rules, ctx) == nullptr);  // wrong form
+	}
+
+	TEST(AnimRulesBadInputWarnsAndSkips)
+	{
+		const auto r = anim::ParseAnimRules(R"(
+stray = 1
+[NoSlot]
+Clip = x.hkx
+[NoClip]
+Slot = Idle
+[BadDir]
+Slot = Idle
+Direction = Up
+Clip = x.hkx
+[Good]
+Slot = Idle
+Clip = good.hkx
+Colour = red
+)", "bad.ini");
+		CHECK(r.rules.size() == 1 && r.rules[0].name == "Good");  // unknown keys only warn
+		CHECK(r.warnings.size() == 6);  // stray, NoSlot, NoClip, BadDir value + skip, Colour
+	}
+
+	TEST(AnimReplacerFollowsInputEvents)
+	{
+		EventBus bus;
+		std::vector<std::string> played;
+		bus.Subscribe<anim::AnimRequest>([&](const anim::AnimRequest& e) { played.emplace_back(e.clip); });
+
+		int providerCalls = 0;
+		{
+			anim::AnimReplacer replacer(anim::ParseAnimRules(kRules, "test.ini").rules, bus, [&]() {
+				++providerCalls;
+				AnimContext ctx;
+				ctx.weapon = WeaponClass::kUnarmed;
+				ctx.direction = Direction::kBack;  // must be overwritten by the event's direction
+				return ctx;
+			});
+
+			input::InputLayer layer({}, bus);
+			layer.OnButton(W, true, 1.00);
+			layer.OnButton(LMB, true, 1.00);
+			layer.OnButton(LMB, false, 1.10);  // forward light attack
+			CHECK(played.size() == 1 && played.back() == "fwd.hkx");
+
+			layer.OnButton(0x101, true, 2.0);   // block start: no enabled rule, vanilla
+			layer.OnButton(0x101, false, 2.2);  // block end never requests
+			CHECK(played.size() == 1);
+			CHECK(providerCalls == 2);
+		}
+		// Destroyed: no longer subscribed.
+		bus.Publish(ActionEvent{ Action::kLightAttack, Direction::kForward, 3.0 });
+		CHECK(played.size() == 1);
 	}
 }
 

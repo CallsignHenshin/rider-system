@@ -59,7 +59,7 @@ disabled from config so problems can be isolated.
 9. Transform
 10. Crossover content (aerial attacks off vaults, ledge Rider Kick)
 
-**Current phase: 1.**
+**Current phase: 2.**
 
 ## Working conventions
 

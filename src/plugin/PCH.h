@@ -5,6 +5,8 @@
 #include <RE/Fallout.h>
 
 #include <chrono>
+#include <fstream>
+#include <sstream>
 #include <memory>
 #include <mutex>
 #include <unordered_map>

@@ -2,6 +2,7 @@
 
 #include "InputSink.h"
 
+#include "anim/AnimReplacer.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
 #include "core/LayerRegistry.h"
@@ -16,11 +17,13 @@ namespace
 {
 	// Relative to the game's working directory; MO2's VFS maps our mod folder over Data/.
 	constexpr auto kConfigPath = "Data/F4SE/Plugins/R-CATS.ini";
+	constexpr auto kAnimRulesPath = "Data/F4SE/Plugins/R-CATS_Anims.ini";
 
 	rcats::Config g_config;
 	rcats::EventBus g_bus;
 	rcats::LayerRegistry g_layers;
 	std::unique_ptr<rcats::input::InputLayer> g_input;
+	std::unique_ptr<rcats::anim::AnimReplacer> g_anim;
 
 	REX::ELogLevel ToRexLevel(rcats::log::Level a_level) noexcept
 	{
@@ -73,6 +76,34 @@ namespace
 		} else {
 			rcats::log::Info("Input: PlayerControls hook disabled by config; using the MenuControls handler");
 		}
+		return true;
+	}
+
+	bool InstallAnimReplacer()
+	{
+		std::vector<rcats::anim::AnimRule> rules;
+		if (std::ifstream file{ kAnimRulesPath, std::ios::binary }) {
+			std::stringstream text;
+			text << file.rdbuf();
+			auto loaded = rcats::anim::ParseAnimRules(text.str(), "R-CATS_Anims.ini");
+			for (const auto& warning : loaded.warnings) {
+				rcats::log::Warn("Anim rules: {}", warning);
+			}
+			rules = std::move(loaded.rules);
+		} else {
+			rcats::log::Info("Anim: {} not found; no replacements, everything plays vanilla", kAnimRulesPath);
+		}
+		rcats::log::Info("Anim: {} replacement rule(s) loaded", rules.size());
+
+		// Engine context is filled in step by step: so far only what Input already knows.
+		// Weapon class and actor states come with the playback backend (Phase 2 step 4).
+		g_anim = std::make_unique<rcats::anim::AnimReplacer>(std::move(rules), g_bus, []() {
+			rcats::anim::AnimContext ctx;
+			if (g_input && g_input->IsBlocking()) {
+				ctx.states |= rcats::anim::Bit(rcats::anim::State::kBlocking);
+			}
+			return ctx;
+		});
 		return true;
 	}
 
@@ -135,6 +166,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 	}
 
 	g_layers.Register(rcats::LayerId::kInput, &InstallInput);
+	g_layers.Register(rcats::LayerId::kAnimReplacer, &InstallAnimReplacer);
 	g_layers.InstallAll(g_config);
 
 	const auto messaging = F4SE::GetMessagingInterface();

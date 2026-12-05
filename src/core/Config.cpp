@@ -1,6 +1,7 @@
 #include "core/Config.h"
 
 #include "core/Keys.h"
+#include "core/Text.h"
 
 #include <algorithm>
 #include <array>
@@ -14,45 +15,15 @@ namespace rcats
 {
 	namespace
 	{
+		using text::EqualsIgnoreCase;
+		using text::ParseBool;
+		using text::ParseFloat;
+		using text::Trim;
+
 		constexpr std::array<std::string_view, kLayerCount> kLayerNames{
 			"Input", "AnimReplacer", "Combo", "HitDetect", "Impact",
 			"Movement", "Parkour", "Skills", "Transform"
 		};
-
-		std::string_view Trim(std::string_view a_text)
-		{
-			while (!a_text.empty() && std::isspace(static_cast<unsigned char>(a_text.front()))) a_text.remove_prefix(1);
-			while (!a_text.empty() && std::isspace(static_cast<unsigned char>(a_text.back()))) a_text.remove_suffix(1);
-			return a_text;
-		}
-
-		bool EqualsIgnoreCase(std::string_view a, std::string_view b)
-		{
-			return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) {
-				return std::tolower(x) == std::tolower(y);
-			});
-		}
-
-		std::optional<bool> ParseBool(std::string_view a_text)
-		{
-			for (auto t : { "1", "true", "on", "yes" }) {
-				if (EqualsIgnoreCase(a_text, t)) return true;
-			}
-			for (auto f : { "0", "false", "off", "no" }) {
-				if (EqualsIgnoreCase(a_text, f)) return false;
-			}
-			return std::nullopt;
-		}
-
-		std::optional<float> ParseFloat(std::string_view a_text)
-		{
-			float value = 0.0f;
-			const auto [ptr, ec] = std::from_chars(a_text.data(), a_text.data() + a_text.size(), value);
-			if (ec != std::errc{} || ptr != a_text.data() + a_text.size()) {
-				return std::nullopt;
-			}
-			return value;
-		}
 
 		std::optional<KeyList> ParseKeyList(std::string_view a_text)
 		{
@@ -211,15 +182,7 @@ namespace rcats
 		result.fileFound = true;
 		Parser parser(result);
 
-		std::size_t lineNo = 0;
-		while (!a_text.empty()) {
-			++lineNo;
-			const auto nl = a_text.find('\n');
-			auto line = a_text.substr(0, nl);
-			if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-			parser.Line(lineNo, line);
-			a_text = nl == std::string_view::npos ? std::string_view{} : a_text.substr(nl + 1);
-		}
+		text::ForEachLine(a_text, [&](std::size_t a_lineNo, std::string_view a_line) { parser.Line(a_lineNo, a_line); });
 		return result;
 	}
 
