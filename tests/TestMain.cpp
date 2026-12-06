@@ -1,4 +1,5 @@
 // Minimal dependency-free test runner for the engine-free core.
+#include "anim/AnimPlayer.h"
 #include "anim/AnimReplacer.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
@@ -120,7 +121,9 @@ namespace
 			"PowerAttack = none\n"
 			"PowerAttackHoldMs = 450\n"
 			"TriggerThreshold = 0.7\n"
-			"LogRawInput = 1\n");
+			"LogRawInput = 1\n"
+			"[AnimReplacer]\n"
+			"Backend = idle\n");
 		CHECK(result.warnings.empty());
 		CHECK(result.config.logLevel == log::Level::kDebug);
 		CHECK(!result.config.IsEnabled(LayerId::kCombo));
@@ -131,6 +134,7 @@ namespace
 		CHECK(result.config.input.powerAttackHoldMs == 450.0f);
 		CHECK(result.config.input.triggerThreshold == 0.7f);
 		CHECK(result.config.input.logRawInput);
+		CHECK(result.config.anim.backend == AnimBackendKind::kDynamicIdle);
 	}
 
 	TEST(ConfigBadValuesWarnAndKeepDefaults)
@@ -542,6 +546,66 @@ Colour = red
 )", "bad.ini");
 		CHECK(r.rules.size() == 1 && r.rules[0].name == "Good");  // unknown keys only warn
 		CHECK(r.warnings.size() == 6);  // stray, NoSlot, NoClip, BadDir value + skip, Colour
+	}
+
+	struct FakeBackend final : anim::AnimBackend
+	{
+		std::vector<std::string>* calls;
+		bool accept{ true };
+
+		explicit FakeBackend(std::vector<std::string>& a_calls) :
+			calls(&a_calls)
+		{}
+
+		std::string_view Name() const noexcept override { return "fake"; }
+		bool Play(const anim::PlayRequest& a_request) override
+		{
+			calls->push_back("play " + a_request.clip);
+			return accept;
+		}
+		void Stop() override { calls->push_back("stop"); }
+	};
+
+	TEST(AnimPlayerPlaysAndStopsHeldClips)
+	{
+		const auto rules = anim::ParseAnimRules(R"(
+[Jab]
+Slot = LightAttack
+Clip = jab.hkx
+[Guard]
+Slot = Block
+Clip = guard.hkx
+)", "test.ini").rules;
+
+		EventBus bus;
+		std::vector<std::string> calls;
+		auto backend = std::make_unique<FakeBackend>(calls);
+		auto* fake = backend.get();
+		anim::AnimReplacer replacer(rules, bus, {});
+		anim::AnimPlayer player(std::move(backend), bus);
+		input::InputLayer layer({}, bus);
+
+		layer.OnButton(LMB, true, 1.00);
+		layer.OnButton(LMB, false, 1.10);
+		CHECK((calls == std::vector<std::string>{ "play jab.hkx" }));
+		CHECK(player.Playing() == Slot::kLightAttack);
+
+		layer.OnButton(0x101, true, 2.0);   // block start plays the guard clip
+		layer.OnButton(0x101, false, 2.5);  // and releasing block stops it
+		CHECK((calls == std::vector<std::string>{ "play jab.hkx", "play guard.hkx", "stop" }));
+		CHECK(!player.Playing());
+
+		// A block release while an attack clip plays leaves the attack alone.
+		layer.OnButton(LMB, true, 3.00);
+		layer.OnButton(LMB, false, 3.10);
+		bus.Publish(input::BlockEvent{ false, Direction::kNeutral, 3.2 });
+		CHECK(calls.back() == "play jab.hkx");
+
+		// A backend that refuses: nothing counts as playing, vanilla takes over.
+		fake->accept = false;
+		layer.OnButton(LMB, true, 4.00);
+		layer.OnButton(LMB, false, 4.10);
+		CHECK(!player.Playing());
 	}
 
 	TEST(AnimReplacerFollowsInputEvents)

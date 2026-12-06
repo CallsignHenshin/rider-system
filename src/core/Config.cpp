@@ -106,6 +106,13 @@ namespace rcats
 						else BadValue(a_key, a_value);
 						return;
 					}
+				} else if (EqualsIgnoreCase(_section, "AnimReplacer")) {
+					if (EqualsIgnoreCase(a_key, "Backend")) {
+						if (EqualsIgnoreCase(a_value, "log")) cfg.anim.backend = AnimBackendKind::kLog;
+						else if (EqualsIgnoreCase(a_value, "idle")) cfg.anim.backend = AnimBackendKind::kDynamicIdle;
+						else BadValue(a_key, a_value);
+						return;
+					}
 				} else if (EqualsIgnoreCase(_section, "Input")) {
 					auto& in = cfg.input;
 					const std::array<std::pair<std::string_view, KeyList*>, 7> bindings{ {

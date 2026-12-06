@@ -1,0 +1,39 @@
+#pragma once
+
+#include "anim/AnimBackend.h"
+#include "anim/AnimReplacer.h"
+#include "core/EventBus.h"
+
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace rcats::anim
+{
+	// Turns AnimReplacer's decisions into playback: takes each AnimRequest off the bus and
+	// hands it to the configured backend, and ends a held clip (block) when its input ends.
+	// Keeping this apart from AnimReplacer means rule matching never knows how clips play,
+	// and the backend can be swapped from config.
+	class AnimPlayer
+	{
+	public:
+		AnimPlayer(std::unique_ptr<AnimBackend> a_backend, EventBus& a_bus);
+		~AnimPlayer();
+
+		AnimPlayer(const AnimPlayer&) = delete;
+		AnimPlayer& operator=(const AnimPlayer&) = delete;
+
+		[[nodiscard]] const AnimBackend& Backend() const noexcept { return *_backend; }
+		// The slot of the clip last accepted by the backend, while it may still be playing.
+		[[nodiscard]] std::optional<Slot> Playing() const noexcept { return _playing; }
+
+	private:
+		void OnRequest(const AnimRequest& a_request);
+		void OnBlockEnd();
+
+		std::unique_ptr<AnimBackend> _backend;
+		EventBus& _bus;
+		std::vector<EventBus::Token> _subscriptions;
+		std::optional<Slot> _playing;
+	};
+}

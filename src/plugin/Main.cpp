@@ -2,6 +2,7 @@
 
 #include "InputSink.h"
 
+#include "anim/AnimPlayer.h"
 #include "anim/AnimReplacer.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
@@ -24,6 +25,7 @@ namespace
 	rcats::LayerRegistry g_layers;
 	std::unique_ptr<rcats::input::InputLayer> g_input;
 	std::unique_ptr<rcats::anim::AnimReplacer> g_anim;
+	std::unique_ptr<rcats::anim::AnimPlayer> g_animPlayer;
 
 	REX::ELogLevel ToRexLevel(rcats::log::Level a_level) noexcept
 	{
@@ -104,6 +106,14 @@ namespace
 			}
 			return ctx;
 		});
+
+		std::unique_ptr<rcats::anim::AnimBackend> backend;
+		if (g_config.anim.backend == rcats::AnimBackendKind::kDynamicIdle) {
+			rcats::log::Warn("Anim: Backend = idle is not available yet; using the log backend");
+		}
+		backend = std::make_unique<rcats::anim::LogBackend>();
+		g_animPlayer = std::make_unique<rcats::anim::AnimPlayer>(std::move(backend), g_bus);
+		rcats::log::Info("Anim: playback backend '{}'", g_animPlayer->Backend().Name());
 		return true;
 	}
 

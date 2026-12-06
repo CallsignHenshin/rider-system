@@ -56,6 +56,18 @@ namespace rcats
 		bool hookPlayerControls{ true };    // read input via the PlayerControls hook (else MenuControls)
 	};
 
+	// How AnimReplacer gets clips into the engine.
+	enum class AnimBackendKind : std::uint8_t
+	{
+		kLog,          // play nothing, log what would play
+		kDynamicIdle,  // FO4's dyn_ idle events (Phase 2)
+	};
+
+	struct AnimConfig
+	{
+		AnimBackendKind backend{ AnimBackendKind::kLog };  // log until the engine backend lands
+	};
+
 	struct Config
 	{
 		log::Level logLevel{ log::Level::kInfo };
@@ -65,6 +77,7 @@ namespace rcats
 			return all;
 		}() };
 		InputConfig input{};
+		AnimConfig anim{};
 
 		[[nodiscard]] bool IsEnabled(LayerId a_id) const noexcept { return layers[static_cast<std::size_t>(a_id)]; }
 	};
