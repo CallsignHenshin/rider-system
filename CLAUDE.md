@@ -42,6 +42,7 @@ transformation belt. Working name R-CATS; RIOT is the alternate. Don't rename an
 | Parkour | Ledge raycasts (vault/climb/mantle/too tall), controller takeover along root motion |
 | Skills | AP-cost specials, charge states, finishers |
 | Transform | Belt-triggered moveset swap, powerup modes, possible Power Armor hook |
+| Vehicles | Rideable Rider Machine: Havok vehicle physics, mount/dismount, riding attacks (scoped later) |
 
 Layers talk through a small internal event bus, not by reaching into each other. Each layer can be
 disabled from config so problems can be isolated.
@@ -58,6 +59,8 @@ disabled from config so problems can be isolated.
 8. Skills
 9. Transform
 10. Crossover content (aerial attacks off vaults, ledge Rider Kick)
+11. Vehicles — Rider Machine. Upstream CommonLibF4 now has most of Havok (hknp) reverse-engineered,
+    which makes a drivable vehicle feasible; scope it when we get here.
 
 **Current phase: 2.**
 

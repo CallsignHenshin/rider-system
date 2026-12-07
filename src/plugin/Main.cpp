@@ -1,5 +1,6 @@
 #include "PCH.h"
 
+#include "EngineProbe.h"
 #include "InputSink.h"
 
 #include "anim/AnimPlayer.h"
@@ -26,6 +27,7 @@ namespace
 	std::unique_ptr<rcats::input::InputLayer> g_input;
 	std::unique_ptr<rcats::anim::AnimReplacer> g_anim;
 	std::unique_ptr<rcats::anim::AnimPlayer> g_animPlayer;
+	rcats::plugin::AnimEngineSupport g_animSupport;
 
 	REX::ELogLevel ToRexLevel(rcats::log::Level a_level) noexcept
 	{
@@ -107,6 +109,10 @@ namespace
 			return ctx;
 		});
 
+		// Check the engine functions the dynamic-idle backend will call (Phase 2 step 3).
+		// Data-side checks follow at game data ready.
+		g_animSupport = rcats::plugin::ProbeAnimCode();
+
 		std::unique_ptr<rcats::anim::AnimBackend> backend;
 		if (g_config.anim.backend == rcats::AnimBackendKind::kDynamicIdle) {
 			rcats::log::Warn("Anim: Backend = idle is not available yet; using the log backend");
@@ -138,6 +144,9 @@ namespace
 			// in-game test, 2026-11-06), so attach here if it hasn't happened yet.
 			// MenuControls exists long before game data finishes loading.
 			attachInput("game data ready");
+			if (g_layers.IsActive(rcats::LayerId::kAnimReplacer)) {
+				rcats::plugin::ProbeAnimData(g_animSupport);
+			}
 			break;
 		default:
 			break;

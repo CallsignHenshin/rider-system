@@ -1,6 +1,7 @@
 // Minimal dependency-free test runner for the engine-free core.
 #include "anim/AnimPlayer.h"
 #include "anim/AnimReplacer.h"
+#include "core/BytePattern.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
 #include "core/Keys.h"
@@ -482,6 +483,30 @@ Clip    = off.hkx
 		ctx.direction = a_dir;
 		ctx.weapon = a_weapon;
 		return ctx;
+	}
+
+	TEST(BytePatternMatches)
+	{
+		const std::uint8_t code[] = { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x55 };
+		CHECK(PatternLength("48 89 5C 24 10 55") == 6);
+		CHECK(MatchesPattern(code, "48 89 5C 24 10 55"));
+		CHECK(MatchesPattern(code, "48 89 5c 24"));      // prefix, lower case
+		CHECK(MatchesPattern(code, "48 ?? 5C ? 10"));    // wildcards
+		CHECK(MatchesPattern(code, "  48  89 "));        // extra spaces
+		CHECK(!MatchesPattern(code, "48 89 5C 24 11"));  // one byte off
+		CHECK(!MatchesPattern(code, "48 89 5C 24 10 55 00"));  // longer than the code
+	}
+
+	TEST(BytePatternRejectsMalformed)
+	{
+		const std::uint8_t code[] = { 0x48, 0x89 };
+		CHECK(PatternLength("") == 0);
+		CHECK(PatternLength("4") == 0);
+		CHECK(PatternLength("489") == 0);
+		CHECK(PatternLength("48 GG") == 0);
+		CHECK(!MatchesPattern(code, ""));
+		CHECK(!MatchesPattern(code, "48 8"));
+		CHECK(!MatchesPattern(code, "48 zz"));
 	}
 
 	TEST(AnimRulesParse)
