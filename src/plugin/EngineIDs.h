@@ -17,12 +17,24 @@
 //   compared by bytes. Data IDs are not carried over from NG to AE (the NG IDs are absent
 //   from the AE database); CommonLibF4's AE IDs are present there. Checked at runtime instead:
 //   the IDLE factory must exist and the player's vtable must match PlayerCharacter's.
+//
+// TESForm::AllForms and its lock — data; present in all three databases. Checked at runtime:
+//   looking up form 0x14 must return the player. BSReadWriteLock::lock_read was compared by
+//   code: same function on OG and AE apart from instruction order.
+//
+// BSStringPool::GetEntry / Entry::Release (used by every BSFixedString, including the idle
+//   fields we write) come from CommonLibF4 unchanged: Release (OG 1204430, AE 2268720) has the same
+//   prologue, null check and pool-lock test; GetEntry takes the same (Entry*&, const char*,
+//   bool) arguments on both.
 
 namespace rcats::plugin::ids
 {
 	inline constexpr REL::ID AIProcess_SetupSpecialIdle{ 1446774, 2231704, 2231704 };
 	inline constexpr REL::ID IFormFactory_Factories{ 228366, 2689177, 4796464 };
 	inline constexpr REL::ID PlayerCharacter_Singleton{ 412034, 2690919, 4798212 };
+	inline constexpr REL::ID TESForm_AllForms{ 422985, 2689178, 4796465 };
+	inline constexpr REL::ID TESForm_AllFormsMapLock{ 691815, 2689189, 4796476 };
+	inline constexpr REL::ID BSReadWriteLock_LockRead{ 1573164, 2267897, 2267897 };
 
 	// First bytes of SetupSpecialIdle, identical on OG and AE:
 	//   mov [rsp+10h],rbx / mov [rsp+18h],r8d / push rbp,rsi,rdi,r12-r15 / lea rbp,[rsp-17h]

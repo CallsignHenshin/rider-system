@@ -8,7 +8,7 @@
 namespace rcats::anim
 {
 	// What a backend is asked to play. Owns its strings, because an engine backend has to
-	// hand the request over to the game's main thread and play it later.
+	// queue the request as a game task and play it later.
 	struct PlayRequest
 	{
 		Slot slot{ Slot::kIdle };
@@ -23,7 +23,7 @@ namespace rcats::anim
 	//
 	// Threading: Play and Stop are called from whatever thread produced the input event (the
 	// game delivers input on several job threads), one call at a time. They must not block;
-	// an engine backend queues the work for the main thread instead of touching the game.
+	// an engine backend queues the work as an F4SE task instead of touching the game.
 	class AnimBackend
 	{
 	public:

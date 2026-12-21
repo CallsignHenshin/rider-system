@@ -66,6 +66,9 @@ namespace rcats
 	struct AnimConfig
 	{
 		AnimBackendKind backend{ AnimBackendKind::kLog };  // log until the engine backend lands
+		// Editor ID of the vanilla dyn_ idle whose event and graph runtime idles copy.
+		// Empty = pick one automatically at game data ready.
+		std::string idleTemplate;
 	};
 
 	struct Config

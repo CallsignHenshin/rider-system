@@ -1,5 +1,6 @@
 #include "PCH.h"
 
+#include "DynamicIdleBackend.h"
 #include "EngineProbe.h"
 #include "InputSink.h"
 
@@ -28,6 +29,7 @@ namespace
 	std::unique_ptr<rcats::anim::AnimReplacer> g_anim;
 	std::unique_ptr<rcats::anim::AnimPlayer> g_animPlayer;
 	rcats::plugin::AnimEngineSupport g_animSupport;
+	rcats::plugin::DynamicIdleBackend* g_idleBackend{ nullptr };  // owned by g_animPlayer
 
 	REX::ELogLevel ToRexLevel(rcats::log::Level a_level) noexcept
 	{
@@ -115,9 +117,17 @@ namespace
 
 		std::unique_ptr<rcats::anim::AnimBackend> backend;
 		if (g_config.anim.backend == rcats::AnimBackendKind::kDynamicIdle) {
-			rcats::log::Warn("Anim: Backend = idle is not available yet; using the log backend");
+			if (g_animSupport.CodeReady()) {
+				auto idle = std::make_unique<rcats::plugin::DynamicIdleBackend>(g_animSupport, g_config.anim.idleTemplate);
+				g_idleBackend = idle.get();
+				backend = std::move(idle);
+			} else {
+				rcats::log::Warn("Anim: Backend = idle needs SetupSpecialIdle, which failed its check; using the log backend");
+			}
 		}
-		backend = std::make_unique<rcats::anim::LogBackend>();
+		if (!backend) {
+			backend = std::make_unique<rcats::anim::LogBackend>();
+		}
 		g_animPlayer = std::make_unique<rcats::anim::AnimPlayer>(std::move(backend), g_bus);
 		rcats::log::Info("Anim: playback backend '{}'", g_animPlayer->Backend().Name());
 		return true;
@@ -146,6 +156,9 @@ namespace
 			attachInput("game data ready");
 			if (g_layers.IsActive(rcats::LayerId::kAnimReplacer)) {
 				rcats::plugin::ProbeAnimData(g_animSupport);
+				if (g_idleBackend) {
+					g_idleBackend->OnGameDataReady();
+				}
 			}
 			break;
 		default:

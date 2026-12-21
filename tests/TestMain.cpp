@@ -124,8 +124,11 @@ namespace
 			"TriggerThreshold = 0.7\n"
 			"LogRawInput = 1\n"
 			"[AnimReplacer]\n"
-			"Backend = idle\n");
+			"Backend = idle\n"
+			"IdleTemplate = SomeIdle\n");
 		CHECK(result.warnings.empty());
+		CHECK(result.config.anim.backend == AnimBackendKind::kDynamicIdle);
+		CHECK(result.config.anim.idleTemplate == "SomeIdle");
 		CHECK(result.config.logLevel == log::Level::kDebug);
 		CHECK(!result.config.IsEnabled(LayerId::kCombo));
 		CHECK(!result.config.IsEnabled(LayerId::kParkour));

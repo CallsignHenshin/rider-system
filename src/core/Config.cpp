@@ -113,6 +113,10 @@ namespace rcats
 						else BadValue(a_key, a_value);
 						return;
 					}
+					if (EqualsIgnoreCase(a_key, "IdleTemplate")) {
+						cfg.anim.idleTemplate = std::string(a_value);
+						return;
+					}
 				} else if (EqualsIgnoreCase(_section, "Input")) {
 					auto& in = cfg.input;
 					const std::array<std::pair<std::string_view, KeyList*>, 7> bindings{ {
