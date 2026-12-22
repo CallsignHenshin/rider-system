@@ -13,6 +13,19 @@
 //   argument moves), while 2231705 has a different frame and argument use. The AE database
 //   keeps NG function IDs, so 2231704 serves both NG and AE.
 //
+// AIProcess::StopCurrentIdle is deliberately not used to end our looping clips. In-game on AE
+//   (2026-12-21) calling it left the clip looping; why is not known. It returns early when
+//   HighProcessData::lastExtDoorActivated is set, and the human idle it runs (RaiderIdleStop) needs
+//   the graph's bDoNotInterrupt to be 0, but in the next session neither was in the way on any of
+//   22 releases. What it would send, "IdleStop", leaves the looping state from anywhere in
+//   MeleeBehavior, MTBehavior and WeaponBehavior. DynamicIdleBackend sends that to the graph
+//   itself, which was confirmed in-game to end the loop.
+//
+// CancelDynamicIdleLoad (our name) (actor, filename) - what StopCurrentIdle calls, before
+//   emptying HighProcessData::loadingDynamicIdleFilename, to drop a clip that is still loading.
+//   Compared by disassembly (2026-12-21): same on OG and AE apart from instruction order. NG has
+//   the ID.
+//
 // IFormFactory::Factories and PlayerCharacter::Singleton — data, not code, so they can't be
 //   compared by bytes. Data IDs are not carried over from NG to AE (the NG IDs are absent
 //   from the AE database); CommonLibF4's AE IDs are present there. Checked at runtime instead:
@@ -36,6 +49,7 @@
 namespace rcats::plugin::ids
 {
 	inline constexpr REL::ID AIProcess_SetupSpecialIdle{ 1446774, 2231704, 2231704 };
+	inline constexpr REL::ID CancelDynamicIdleLoad{ 1470783, 2236392, 2236392 };
 	inline constexpr REL::ID IFormFactory_Factories{ 228366, 2689177, 4796464 };
 	inline constexpr REL::ID PlayerCharacter_Singleton{ 412034, 2690919, 4798212 };
 	inline constexpr REL::ID TESForm_AllForms{ 422985, 2689178, 4796465 };
@@ -54,4 +68,13 @@ namespace rcats::plugin::ids
 	inline constexpr std::string_view kSetupSpecialIdlePrologue =
 		"48 89 5C 24 10 44 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57 "
 		"48 8D 6C 24 E9 48 81 EC B0 00 00 00 48 83 79 10 00 4D 8B F9 4C 8B F2";
+
+	// First bytes of CancelDynamicIdleLoad, up to its first call. OG orders two moves differently;
+	// NG is expected to match AE (not checked: if it doesn't, held clips are off).
+	inline constexpr std::string_view kCancelDynamicIdleLoadPrologueOG =
+		"48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B F1 48 8B CA 48 8B FA 32 DB "
+		"48 C7 44 24 40 00 00 00 00 E8";
+	inline constexpr std::string_view kCancelDynamicIdleLoadPrologueAE =
+		"48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B F1 48 C7 44 24 40 00 00 00 00 "
+		"48 8B CA 48 8B FA 32 DB E8";
 }

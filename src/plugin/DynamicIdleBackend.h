@@ -18,7 +18,7 @@ namespace rcats::plugin
 	// Threading: Play/Stop arrive on input threads; everything that touches the game runs in
 	// an F4SE task. Tasks do not run on one fixed thread: in-game on AE (2026-12-21) they ran on
 	// five different worker threads, so the idle cache is locked. Forms are created on first
-	// use and kept for the session.
+	// use and dropped when a save loads, because the engine may clear out runtime forms then.
 	class DynamicIdleBackend final : public anim::AnimBackend
 	{
 	public:
@@ -28,21 +28,28 @@ namespace rcats::plugin
 		[[nodiscard]] bool ReplacesVanilla() const noexcept override { return _ready; }
 		bool Play(const anim::PlayRequest& a_request) override;
 		void Stop() override;
+		void Reset() override;
 
 		// At kGameDataReady, after ProbeAnimData: finds the template idle. Until this
 		// succeeds, Play returns false (vanilla plays).
 		bool OnGameDataReady();
 
 	private:
-		void PlayNow(const std::string& a_clip, const std::string& a_ruleName);
-		RE::TESIdleForm* GetOrCreateIdle(const std::string& a_clip);
+		// a_held: the clip has to last until Stop, so it's played through a looping event.
+		void PlayNow(const std::string& a_clip, const std::string& a_ruleName, bool a_held);
+		void StopNow();
+		RE::TESIdleForm* GetOrCreateIdle(const std::string& a_clip, bool a_held);
 
 		const AnimEngineSupport& _support;
 		std::string _templateEditorID;
 		RE::TESIdleForm* _template{ nullptr };  // set before _ready, then read-only
+		RE::TESIdleForm* _heldTemplate{ nullptr };  // same; null = none found, use _template
 		std::atomic<bool> _ready{ false };
+		std::atomic<std::uint32_t> _epoch{ 0 };  // bumped by Reset; tasks queued before it do nothing
 		std::atomic<bool> _warnedNotReady{ false };
 		std::mutex _idlesLock;
-		std::unordered_map<std::string, RE::TESIdleForm*> _idles;  // guarded by _idlesLock
+		std::map<std::pair<std::string, bool>, RE::TESIdleForm*> _idles;  // guarded by _idlesLock
+		std::string _heldFile;  // same; the engine's active file right after our held clip started
+		std::chrono::steady_clock::time_point _heldSince;  // same; when that was
 	};
 }

@@ -193,6 +193,12 @@ namespace
 				}
 			}
 			break;
+		case F4SE::MessagingInterface::kPreLoadGame:
+		case F4SE::MessagingInterface::kNewGame:
+			if (g_animPlayer) {
+				g_animPlayer->Reset();
+			}
+			break;
 		default:
 			break;
 		}

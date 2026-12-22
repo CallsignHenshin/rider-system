@@ -7,6 +7,7 @@ namespace rcats::plugin
 	struct AnimEngineSupport
 	{
 		std::uintptr_t setupSpecialIdle{ 0 };  // checked: ID resolves and the code matches
+		std::uintptr_t cancelIdleLoad{ 0 };    // same; 0 = held (block) clips can't be ended, so don't play them
 		bool idleFactory{ false };             // checked at game data ready
 		bool player{ false };                  // checked at game data ready
 

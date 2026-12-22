@@ -93,7 +93,7 @@ namespace rcats::plugin
 
 	void ReadPlayerContext(anim::AnimContext& a_ctx)
 	{
-		a_ctx.canAttack = false;
+		a_ctx.canPlay = false;
 		const auto player = g_player ? *g_player : nullptr;
 		if (!player || !player->currentProcess) {
 			return;
@@ -103,11 +103,13 @@ namespace rcats::plugin
 			a_ctx.states |= anim::Bit(anim::State::kSneaking);
 		}
 
-		// An attack press with the weapon away only draws it. Our clips are played on the
+		// An attack or block press with the weapon away only draws it. Our clips are played on the
 		// third-person human graph, so first person and power armor can't show them.
 		const auto camera = *g_camera;
 		const auto view = camera ? camera->currentState.get() : nullptr;
-		a_ctx.canAttack = player->GetWeaponMagicDrawn() && view && view->id == RE::CameraState::k3rdPerson &&
+		// Staggered, knocked down, dying or in a paired move: vanilla would refuse the action.
+		const bool inControl = player->lifeState == 0 && player->knockState == 0 && !player->staggered && !player->inSyncAnim;
+		a_ctx.canPlay = inControl && player->GetWeaponMagicDrawn() && view && view->id == RE::CameraState::k3rdPerson &&
 		                  !g_inPowerArmor(player);
 	}
 }

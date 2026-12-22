@@ -47,6 +47,19 @@ namespace rcats::plugin
 		support.setupSpecialIdle = *address;
 		log::Info("Anim: SetupSpecialIdle verified (ID {}, offset {:#x})", id.id(),
 			*address - REX::FModule::GetExecutingModule().GetBaseAddress());
+
+		const auto& cancelID = ids::CancelDynamicIdleLoad;
+		const auto matches = [](std::uintptr_t a_address, std::string_view a_pattern) {
+			return MatchesPattern({ reinterpret_cast<const std::uint8_t*>(a_address), PatternLength(a_pattern) }, a_pattern);
+		};
+		if (const auto cancel = TryAddress(cancelID);
+			cancel && (matches(*cancel, ids::kCancelDynamicIdleLoadPrologueAE) || matches(*cancel, ids::kCancelDynamicIdleLoadPrologueOG))) {
+			support.cancelIdleLoad = *cancel;
+			log::Info("Anim: CancelDynamicIdleLoad verified (ID {})", cancelID.id());
+		} else {
+			log::Warn("Anim: CancelDynamicIdleLoad (ID {}) {}; block clips will not play", cancelID.id(),
+				cancel ? "code doesn't match" : "not found on this runtime");
+		}
 		return support;
 	}
 

@@ -51,14 +51,18 @@ namespace rcats::anim
 			std::string(a_request.ruleName),
 			a_request.time
 		};
-		if (_backend->Play(request)) {
-			_playing = a_request.slot;
+		bool accepted = false;
+		{
+			const std::scoped_lock lock{ _lock };
+			accepted = _backend->Play(request);
+			_playing = accepted ? std::optional{ a_request.slot } : std::nullopt;
+		}
+		if (accepted) {
 			if (_backend->ReplacesVanilla()) {
 				_bus.Publish(ReplacementStarted{ a_request.slot });
 			}
 		} else {
 			// The backend couldn't start it, so whatever vanilla does is what the player sees.
-			_playing.reset();
 			log::Warn("Anim: {} backend could not play [{}] {}; vanilla plays", _backend->Name(), request.ruleName, request.clip);
 		}
 	}
@@ -66,9 +70,23 @@ namespace rcats::anim
 	void AnimPlayer::OnBlockEnd()
 	{
 		// Attack clips end on their own; a block clip lasts as long as the button is held.
+		const std::scoped_lock lock{ _lock };
 		if (_playing == Slot::kBlock) {
 			_backend->Stop();
 			_playing.reset();
 		}
+	}
+
+	std::optional<Slot> AnimPlayer::Playing() const
+	{
+		const std::scoped_lock lock{ _lock };
+		return _playing;
+	}
+
+	void AnimPlayer::Reset()
+	{
+		const std::scoped_lock lock{ _lock };
+		_backend->Reset();
+		_playing.reset();
 	}
 }

@@ -6,13 +6,13 @@ namespace rcats::anim
 {
 	namespace
 	{
-		bool IsAttack(Slot a_slot) noexcept { return a_slot == Slot::kLightAttack || a_slot == Slot::kPowerAttack; }
+		bool IsCombat(Slot a_slot) noexcept { return a_slot != Slot::kIdle; }
 	}
 
 	bool AnimReplacer::CouldReplace(Slot a_slot) const
 	{
 		AnimContext ctx = _provider ? _provider() : AnimContext{};
-		if (IsAttack(a_slot) && !ctx.canAttack) {
+		if (IsCombat(a_slot) && !ctx.canPlay) {
 			return false;
 		}
 		ctx.slot = a_slot;
@@ -54,8 +54,8 @@ namespace rcats::anim
 		AnimContext ctx = _provider ? _provider() : AnimContext{};
 		ctx.slot = a_slot;
 		ctx.direction = a_direction;
-		if (IsAttack(a_slot) && !ctx.canAttack) {
-			log::Debug("Anim: {} left to vanilla (weapon away, not third person, or power armor)", ToString(a_slot));
+		if (IsCombat(a_slot) && !ctx.canPlay) {
+			log::Debug("Anim: {} left to vanilla (weapon away, not third person, power armor, or staggered)", ToString(a_slot));
 			return nullptr;
 		}
 

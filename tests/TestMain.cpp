@@ -2,6 +2,7 @@
 #include "anim/AnimPlayer.h"
 #include "anim/AnimReplacer.h"
 #include "anim/AttackGate.h"
+#include "anim/HeldClip.h"
 #include "core/BytePattern.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
@@ -637,6 +638,7 @@ Colour = red
 			return accept;
 		}
 		void Stop() override { calls->push_back("stop"); }
+		void Reset() override { calls->push_back("reset"); }
 	};
 
 	TEST(AnimPlayerPlaysAndStopsHeldClips)
@@ -672,6 +674,21 @@ Clip = guard.hkx
 		layer.OnButton(LMB, true, 3.00);
 		layer.OnButton(LMB, false, 3.10);
 		bus.Publish(input::BlockEvent{ false, Direction::kNeutral, 3.2 });
+		CHECK(calls.back() == "play jab.hkx");
+
+		// A block held across a save load is forgotten: its release must not stop anything.
+		layer.OnButton(0x101, true, 3.5);
+		CHECK(calls.back() == "play guard.hkx");
+		player.Reset();
+		CHECK(!player.Playing());
+		layer.OnButton(0x101, false, 3.7);
+		CHECK(calls.back() == "reset");
+
+		// An attack clip takes over from a held block: letting go of block leaves it alone.
+		layer.OnButton(0x101, true, 3.75);
+		layer.OnButton(LMB, true, 3.80);
+		layer.OnButton(LMB, false, 3.85);
+		layer.OnButton(0x101, false, 3.90);
 		CHECK(calls.back() == "play jab.hkx");
 
 		// A backend that refuses: nothing counts as playing, vanilla takes over.
@@ -771,14 +788,14 @@ Clip = guard.hkx
 		f.ctx.states = anim::Bit(anim::State::kSneaking);
 		CHECK(passes(2.0));
 		f.ctx.states = 0;
-		f.ctx.canAttack = false;  // e.g. first person or power armor
+		f.ctx.canPlay = false;  // e.g. first person or power armor
 		CHECK(passes(3.0));
 		f.layer.OnButton(W, true, 3.5);  // and no clip plays then either
 		f.layer.OnButton(LMB, true, 3.5);
 		f.layer.OnButton(LMB, true, 3.9);
 		f.layer.OnButton(LMB, false, 3.95);
 		CHECK(f.calls.empty());
-		f.ctx.canAttack = true;
+		f.ctx.canPlay = true;
 		f.fake->replaces = false;  // log backend
 		CHECK(passes(5.0));
 	}
@@ -827,6 +844,15 @@ Clip = guard.hkx
 		// Destroyed: no longer subscribed.
 		bus.Publish(ActionEvent{ Action::kLightAttack, Direction::kForward, 3.0 });
 		CHECK(played.size() == 1);
+	}
+
+	TEST(HeldClip_ReplacedOnlyWhenSure)
+	{
+		using namespace std::chrono_literals;
+		CHECK(!anim::HeldClipReplaced(true, 3000ms));          // still looping: stop it
+		CHECK(anim::HeldClipReplaced(false, 3000ms));          // a stimpak took over: leave it
+		CHECK(!anim::HeldClipReplaced(false, 100ms));          // quick tap, may still be loading
+		CHECK(!anim::HeldClipReplaced(std::nullopt, 3000ms));  // unknown: don't risk getting stuck
 	}
 }
 

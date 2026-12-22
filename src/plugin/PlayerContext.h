@@ -8,6 +8,6 @@ namespace rcats::plugin
 	bool ProbePlayerContext();
 
 	// Fills in what the rules want to know about the player: weapon class, sneaking, and
-	// whether an attack clip could play at all right now (AnimContext::canAttack).
+	// whether an attack clip could play at all right now (AnimContext::canPlay).
 	void ReadPlayerContext(anim::AnimContext& a_ctx);
 }

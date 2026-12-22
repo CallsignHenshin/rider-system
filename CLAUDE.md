@@ -62,7 +62,8 @@ disabled from config so problems can be isolated.
 11. Vehicles — Rider Machine. Upstream CommonLibF4 now has most of Havok (hknp) reverse-engineered,
     which makes a drivable vehicle feasible; scope it when we get here.
 
-**Current phase: 2.**
+**Current phase: 3.** (A small Transform prototype comes first, by request: play a clip, flash, equip
+the suit, and back. The full layer stays at 9.)
 
 ## Working conventions
 

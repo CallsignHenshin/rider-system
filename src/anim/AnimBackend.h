@@ -42,6 +42,10 @@ namespace rcats::anim
 		// End what this backend is playing and hand control back to the vanilla graph.
 		// A no-op when nothing is playing.
 		virtual void Stop() = 0;
+
+		// The game is about to load a save or start over: forget everything about what is
+		// playing, without touching the player, who is being torn down.
+		virtual void Reset() = 0;
 	};
 
 	// Plays nothing and logs what it would have played: lets the whole decision path run
@@ -53,6 +57,7 @@ namespace rcats::anim
 		[[nodiscard]] bool ReplacesVanilla() const noexcept override { return false; }
 		bool Play(const PlayRequest& a_request) override;
 		void Stop() override;
+		void Reset() override { _playing = false; }
 
 	private:
 		bool _playing{ false };

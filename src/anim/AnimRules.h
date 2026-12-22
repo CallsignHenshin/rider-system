@@ -65,9 +65,9 @@ namespace rcats::anim
 		std::string stance{};  // free-form tag set by Combo/Movement later; empty = none
 		std::string form{};    // free-form tag set by Transform later; empty = base form
 		StateMask states{ 0 };
-		// Whether an attack clip could play at all (weapon drawn, right camera and body).
-		// Not a rule condition: when false, attacks are always left to vanilla.
-		bool canAttack{ true };
+		// Whether an attack or block clip could play at all (weapon drawn, right camera and
+		// body, not staggered or down). Not a rule condition: when false, vanilla always plays.
+		bool canPlay{ true };
 	};
 
 	// One replacement: "in this situation, play this clip instead". Empty condition lists

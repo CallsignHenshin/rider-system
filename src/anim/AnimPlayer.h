@@ -5,6 +5,7 @@
 #include "core/EventBus.h"
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -31,7 +32,10 @@ namespace rcats::anim
 
 		[[nodiscard]] const AnimBackend& Backend() const noexcept { return *_backend; }
 		// The slot of the clip last accepted by the backend, while it may still be playing.
-		[[nodiscard]] std::optional<Slot> Playing() const noexcept { return _playing; }
+		[[nodiscard]] std::optional<Slot> Playing() const;
+
+		// Call before a save loads or a new game starts. Safe from any thread.
+		void Reset();
 
 	private:
 		void OnRequest(const AnimRequest& a_request);
@@ -40,6 +44,7 @@ namespace rcats::anim
 		std::unique_ptr<AnimBackend> _backend;
 		EventBus& _bus;
 		std::vector<EventBus::Token> _subscriptions;
+		mutable std::mutex _lock;  // input arrives on job threads, Reset on the main one
 		std::optional<Slot> _playing;
 	};
 }
