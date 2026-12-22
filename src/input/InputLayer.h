@@ -51,9 +51,10 @@ namespace rcats::input
 	// Engine-free: the plugin's InputSink normalises engine events into flat key codes
 	// (core/Keys.h) and a monotonic time, so this whole layer is unit-testable.
 	//
-	// Attack semantics: a quick tap of Attack is a light attack (fired on release); holding
-	// it past PowerAttackHoldMs fires a power attack immediately, and the release is then
-	// swallowed. A dedicated PowerAttack key, if bound, fires a power attack on press.
+	// Attack semantics: a quick tap of Attack is a light attack (fired on release). Power
+	// attacks come from the game's own power attack button (OnPowerAttack), or from a dedicated
+	// PowerAttack key on press. Holding Attack past PowerAttackHoldMs is the game's own second
+	// way to power attack; we only claim it with HoldForPowerAttack on, otherwise it's vanilla's.
 	class InputLayer
 	{
 	public:
@@ -64,6 +65,8 @@ namespace rcats::input
 		// Analog buttons (gamepad triggers), value in [0, 1]. Applies TriggerThreshold with
 		// hysteresis so a trigger resting near the threshold can't chatter into extra attacks.
 		void OnAnalogButton(std::uint32_t a_key, float a_value, double a_now);
+		// The game has just decided its power attack button was used.
+		void OnPowerAttack(double a_now);
 		// Left stick, each axis in [-1, 1], +y = forward.
 		void OnLeftStick(float a_x, float a_y, double a_now);
 		// Call once per frame: drops any hold whose repeat events stopped arriving (its release

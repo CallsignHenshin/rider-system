@@ -1,8 +1,11 @@
 #include "PCH.h"
 
+#include "AttackHook.h"
 #include "DynamicIdleBackend.h"
 #include "EngineProbe.h"
 #include "InputSink.h"
+#include "PlayerContext.h"
+#include "PowerButtonHook.h"
 
 #include "anim/AnimPlayer.h"
 #include "anim/AnimReplacer.h"
@@ -28,6 +31,7 @@ namespace
 	std::unique_ptr<rcats::input::InputLayer> g_input;
 	std::unique_ptr<rcats::anim::AnimReplacer> g_anim;
 	std::unique_ptr<rcats::anim::AnimPlayer> g_animPlayer;
+	std::unique_ptr<rcats::anim::AttackGate> g_attackGate;
 	rcats::plugin::AnimEngineSupport g_animSupport;
 	rcats::plugin::DynamicIdleBackend* g_idleBackend{ nullptr };  // owned by g_animPlayer
 
@@ -82,6 +86,15 @@ namespace
 		} else {
 			rcats::log::Info("Input: PlayerControls hook disabled by config; using the MenuControls handler");
 		}
+
+		rcats::plugin::ProbePlayerContext();
+		if (!g_config.input.powerAttack.empty()) {
+			rcats::log::Info("Input: PowerAttack has its own key; the game's power attack button is not read");
+		} else if (!g_config.input.hookPowerButton) {
+			rcats::log::Info("Input: power attack button hook disabled by config");
+		} else {
+			rcats::plugin::InstallPowerButtonHook(g_bus, g_config.anim.holdBackVanilla);
+		}
 		return true;
 	}
 
@@ -101,10 +114,9 @@ namespace
 		}
 		rcats::log::Info("Anim: {} replacement rule(s) loaded", rules.size());
 
-		// Engine context is filled in step by step: so far only what Input already knows.
-		// Weapon class and actor states come with the playback backend (Phase 2 step 4).
 		g_anim = std::make_unique<rcats::anim::AnimReplacer>(std::move(rules), g_bus, []() {
 			rcats::anim::AnimContext ctx;
+			rcats::plugin::ReadPlayerContext(ctx);
 			if (g_input && g_input->IsBlocking()) {
 				ctx.states |= rcats::anim::Bit(rcats::anim::State::kBlocking);
 			}
@@ -130,6 +142,26 @@ namespace
 		}
 		g_animPlayer = std::make_unique<rcats::anim::AnimPlayer>(std::move(backend), g_bus);
 		rcats::log::Info("Anim: playback backend '{}'", g_animPlayer->Backend().Name());
+
+		if (!g_idleBackend) {
+			return true;  // nothing really plays, so there's no reason to hold attacks back
+		}
+		if (!g_config.anim.holdBackVanilla) {
+			rcats::log::Info("Anim: HoldBackVanillaAttack = 0; clips cut in over the vanilla attack");
+		} else if (!rcats::plugin::UsingPlayerControlsHook()) {
+			// Without it, Input may see a press only after the game's own handler did.
+			rcats::log::Warn("Anim: holding back vanilla attacks needs the PlayerControls hook; clips cut in instead");
+		} else {
+			// The margin covers Input counting a trigger pull a little later than the game does.
+			// Without hold-to-power, a longer hold is vanilla's power attack: hand it over soon.
+			const double maxHoldSecs = g_config.input.powerAttackHoldMs / 1000.0 + (g_config.input.holdToPower ? 0.2 : 0.05);
+			g_attackGate = std::make_unique<rcats::anim::AttackGate>(g_bus, []() {
+				using rcats::anim::Slot;
+				return g_animPlayer->Backend().ReplacesVanilla() &&
+				       ((g_config.input.holdToPower && g_anim->CouldReplace(Slot::kPowerAttack)) || g_anim->CouldReplace(Slot::kLightAttack));
+			}, maxHoldSecs);
+			rcats::plugin::InstallAttackHook(*g_attackGate, g_config.input.attack);
+		}
 		return true;
 	}
 
@@ -184,7 +216,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 	auto loaded = rcats::LoadConfig(kConfigPath);
 	g_config = std::move(loaded.config);
 
-	F4SE::Init(a_f4se, { .logLevel = ToRexLevel(g_config.logLevel) });
+	F4SE::Init(a_f4se, { .logLevel = ToRexLevel(g_config.logLevel), .trampoline = true, .trampolineSize = 128 });
 
 	rcats::log::SetSink(&ForwardToRex);
 	rcats::log::SetLevel(g_config.logLevel);

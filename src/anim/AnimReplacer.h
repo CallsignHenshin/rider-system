@@ -39,6 +39,10 @@ namespace rcats::anim
 		// Resolves and, on a match, publishes an AnimRequest. Returns the rule used, if any.
 		const AnimRule* Request(Slot a_slot, Direction a_direction, double a_time);
 
+		// Could some rule replace this slot right now, whatever direction ends up held? Asked
+		// at the start of a press, before the direction is final.
+		[[nodiscard]] bool CouldReplace(Slot a_slot) const;
+
 		[[nodiscard]] const std::vector<AnimRule>& Rules() const noexcept { return _rules; }
 
 	private:

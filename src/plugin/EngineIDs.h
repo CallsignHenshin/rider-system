@@ -22,6 +22,12 @@
 //   looking up form 0x14 must return the player. BSReadWriteLock::lock_read was compared by
 //   code: same function on OG and AE apart from instruction order.
 //
+// PlayerControls::DoAction — the call target of every action MeleeThrowHandler and
+//   AttackBlockHandler start, on OG and AE (2026-12-21). NG has the ID.
+//
+// Actor::IsSneaking, Actor::GetEquippedItem, PowerArmor::ActorInPowerArmor — compared by
+//   disassembly on OG and AE (2026-12-21): same fields read, same calls made. NG has the IDs.
+//
 // BSStringPool::GetEntry / Entry::Release (used by every BSFixedString, including the idle
 //   fields we write) come from CommonLibF4 unchanged: Release (OG 1204430, AE 2268720) has the same
 //   prologue, null check and pool-lock test; GetEntry takes the same (Entry*&, const char*,
@@ -35,6 +41,12 @@ namespace rcats::plugin::ids
 	inline constexpr REL::ID TESForm_AllForms{ 422985, 2689178, 4796465 };
 	inline constexpr REL::ID TESForm_AllFormsMapLock{ 691815, 2689189, 4796476 };
 	inline constexpr REL::ID BSReadWriteLock_LockRead{ 1573164, 2267897, 2267897 };
+
+	inline constexpr REL::ID Actor_IsSneaking{ 1173627, 2207655, 2207655 };
+	inline constexpr REL::ID Actor_GetEquippedItem{ 1318331, 2231089, 2231089 };
+	inline constexpr REL::ID PowerArmor_ActorInPowerArmor{ 1176757, 2219437, 2219437 };
+	inline constexpr REL::ID PlayerControls_DoAction{ 818081, 2234796, 2234796 };
+	inline constexpr REL::ID PlayerCamera_Singleton{ 1171980, 2688801, 4796065 };
 
 	// First bytes of SetupSpecialIdle, identical on OG and AE:
 	//   mov [rsp+10h],rbx / mov [rsp+18h],r8d / push rbp,rsi,rdi,r12-r15 / lea rbp,[rsp-17h]

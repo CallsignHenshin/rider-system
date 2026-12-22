@@ -4,6 +4,27 @@
 
 namespace rcats::anim
 {
+	namespace
+	{
+		bool IsAttack(Slot a_slot) noexcept { return a_slot == Slot::kLightAttack || a_slot == Slot::kPowerAttack; }
+	}
+
+	bool AnimReplacer::CouldReplace(Slot a_slot) const
+	{
+		AnimContext ctx = _provider ? _provider() : AnimContext{};
+		if (IsAttack(a_slot) && !ctx.canAttack) {
+			return false;
+		}
+		ctx.slot = a_slot;
+		for (const auto& rule : _rules) {
+			ctx.direction = rule.directions.empty() ? Direction::kNeutral : rule.directions.front();
+			if (rule.enabled && rule.Matches(ctx)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	AnimReplacer::AnimReplacer(std::vector<AnimRule> a_rules, EventBus& a_bus, ContextProvider a_provider) :
 		_rules(std::move(a_rules)),
 		_bus(a_bus),
@@ -33,6 +54,10 @@ namespace rcats::anim
 		AnimContext ctx = _provider ? _provider() : AnimContext{};
 		ctx.slot = a_slot;
 		ctx.direction = a_direction;
+		if (IsAttack(a_slot) && !ctx.canAttack) {
+			log::Debug("Anim: {} left to vanilla (weapon away, not third person, or power armor)", ToString(a_slot));
+			return nullptr;
+		}
 
 		const AnimRule* rule = Resolve(_rules, ctx);
 		if (!rule) {

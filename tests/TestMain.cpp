@@ -1,6 +1,7 @@
 // Minimal dependency-free test runner for the engine-free core.
 #include "anim/AnimPlayer.h"
 #include "anim/AnimReplacer.h"
+#include "anim/AttackGate.h"
 #include "core/BytePattern.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
@@ -123,12 +124,16 @@ namespace
 			"PowerAttackHoldMs = 450\n"
 			"TriggerThreshold = 0.7\n"
 			"LogRawInput = 1\n"
+			"HoldForPowerAttack = 1\n"
+			"HookPowerAttackButton = 0\n"
 			"[AnimReplacer]\n"
 			"Backend = idle\n"
-			"IdleTemplate = SomeIdle\n");
+			"IdleTemplate = SomeIdle\n"
+			"HoldBackVanillaAttack = 0\n");
 		CHECK(result.warnings.empty());
 		CHECK(result.config.anim.backend == AnimBackendKind::kDynamicIdle);
 		CHECK(result.config.anim.idleTemplate == "SomeIdle");
+		CHECK(!result.config.anim.holdBackVanilla);
 		CHECK(result.config.logLevel == log::Level::kDebug);
 		CHECK(!result.config.IsEnabled(LayerId::kCombo));
 		CHECK(!result.config.IsEnabled(LayerId::kParkour));
@@ -138,6 +143,8 @@ namespace
 		CHECK(result.config.input.powerAttackHoldMs == 450.0f);
 		CHECK(result.config.input.triggerThreshold == 0.7f);
 		CHECK(result.config.input.logRawInput);
+		CHECK(result.config.input.holdToPower);
+		CHECK(!result.config.input.hookPowerButton);
 		CHECK(result.config.anim.backend == AnimBackendKind::kDynamicIdle);
 	}
 
@@ -216,6 +223,14 @@ namespace
 
 	// ---- InputLayer ---------------------------------------------------------
 
+	// Most tests cover the optional hold-to-power mode, where one button means two attacks.
+	InputConfig HoldConfig()
+	{
+		InputConfig cfg;
+		cfg.holdToPower = true;
+		return cfg;
+	}
+
 	struct InputFixture
 	{
 		EventBus bus;
@@ -223,7 +238,7 @@ namespace
 		std::vector<input::BlockEvent> blocks;
 		input::InputLayer layer;
 
-		explicit InputFixture(InputConfig a_cfg = {}) :
+		explicit InputFixture(InputConfig a_cfg = HoldConfig()) :
 			layer(std::move(a_cfg), bus)
 		{
 			bus.Subscribe<ActionEvent>([this](const ActionEvent& e) { events.push_back(e); });
@@ -346,6 +361,24 @@ namespace
 		CHECK(f.events.size() == 1 && f.events[0].direction == Direction::kBack);
 	}
 
+	TEST(InputGamePowerButton)
+	{
+		InputFixture f{ InputConfig{} };  // defaults: the game's button, no hold-to-power
+		f.layer.OnButton(W, true, 1.0);
+		f.layer.OnPowerAttack(1.1);
+		CHECK(f.events.size() == 1 && f.events[0].action == Action::kPowerAttack);
+		CHECK(f.events[0].direction == Direction::kForward);
+		CHECK(f.layer.PeekBuffered(1.2).has_value());
+		// A long hold of Attack is vanilla's power attack: we report nothing, not a light attack.
+		f.layer.OnButton(LMB, true, 2.0);
+		f.layer.OnButton(LMB, true, 2.31);
+		f.layer.OnButton(LMB, false, 2.4);
+		CHECK(f.events.size() == 1);
+		f.layer.OnButton(LMB, true, 3.0);
+		f.layer.OnButton(LMB, false, 3.1);
+		CHECK(f.events.size() == 2 && f.events[1].action == Action::kLightAttack);
+	}
+
 	TEST(InputDedicatedPowerKey)
 	{
 		InputConfig cfg;
@@ -424,6 +457,16 @@ namespace
 		f.layer.Update(1.60);  // and then the hold expires
 		f.layer.OnButton(LMB, false, 1.70);
 		CHECK(f.events.empty());
+	}
+
+	TEST(InputLateReleaseIsPowerAttack)
+	{
+		// In-game 2026-12-21: held 0.34 s, but no held repeat arrived after the 0.3 s mark.
+		InputFixture f;
+		f.layer.OnButton(LMB, true, 1.00);
+		f.layer.OnButton(LMB, true, 1.28);
+		f.layer.OnButton(LMB, false, 1.34);
+		CHECK(f.events.size() == 1 && f.events[0].action == Action::kPowerAttack);
 	}
 
 	TEST(InputBufferExpiresAndConsumes)
@@ -580,12 +623,14 @@ Colour = red
 	{
 		std::vector<std::string>* calls;
 		bool accept{ true };
+		bool replaces{ true };
 
 		explicit FakeBackend(std::vector<std::string>& a_calls) :
 			calls(&a_calls)
 		{}
 
 		std::string_view Name() const noexcept override { return "fake"; }
+		bool ReplacesVanilla() const noexcept override { return replaces; }
 		bool Play(const anim::PlayRequest& a_request) override
 		{
 			calls->push_back("play " + a_request.clip);
@@ -611,7 +656,7 @@ Clip = guard.hkx
 		auto* fake = backend.get();
 		anim::AnimReplacer replacer(rules, bus, {});
 		anim::AnimPlayer player(std::move(backend), bus);
-		input::InputLayer layer({}, bus);
+		input::InputLayer layer(HoldConfig(), bus);
 
 		layer.OnButton(LMB, true, 1.00);
 		layer.OnButton(LMB, false, 1.10);
@@ -636,6 +681,122 @@ Clip = guard.hkx
 		CHECK(!player.Playing());
 	}
 
+	struct GateFixture
+	{
+		using Verdict = anim::AttackGate::Verdict;
+
+		EventBus bus;
+		std::vector<std::string> calls;
+		AnimContext ctx;
+		FakeBackend* fake;
+		anim::AnimReplacer replacer;
+		anim::AnimPlayer player;
+		input::InputLayer layer;
+		anim::AttackGate gate;
+
+		GateFixture() :
+			replacer(anim::ParseAnimRules("[P]\nSlot = PowerAttack\nDirection = Forward\nWeapon = Unarmed\n"
+										  "State = !Sneaking\nClip = p.hkx\n", "t.ini").rules, bus, [this]() { return ctx; }),
+			player(MakeBackend(), bus),
+			layer(HoldConfig(), bus),
+			gate(bus, [this]() { return fake->replaces && replacer.CouldReplace(Slot::kPowerAttack); }, 0.5)
+		{
+			ctx.weapon = WeaponClass::kUnarmed;
+		}
+
+		std::unique_ptr<anim::AnimBackend> MakeBackend()
+		{
+			auto backend = std::make_unique<FakeBackend>(calls);
+			fake = backend.get();
+			return backend;
+		}
+
+		// Same order as in-game: Input sees the sample first, then the attack handler hook.
+		Verdict Sample(bool a_down, double a_now, bool a_new = false)
+		{
+			layer.OnButton(LMB, a_down, a_now);
+			return gate.OnAttackSample(a_down, a_new, a_now);
+		}
+	};
+
+	TEST(AttackGateSwallowsReplacedAttack)
+	{
+		GateFixture f;
+		using V = GateFixture::Verdict;
+		f.layer.OnButton(W, true, 1.00);
+		CHECK(f.Sample(true, 1.00, true) == V::kSwallow);
+		f.layer.OnButton(W, true, 1.20);
+		CHECK(f.Sample(true, 1.20) == V::kSwallow);
+		f.layer.OnButton(W, true, 1.31);
+		CHECK(f.Sample(true, 1.31) == V::kSwallow);  // recognised, clip taken
+		CHECK((f.calls == std::vector<std::string>{ "play p.hkx" }));
+		CHECK(f.Sample(true, 1.60) == V::kSwallow);  // rest of the hold stays hidden
+		CHECK(f.Sample(false, 1.70) == V::kSwallow);
+		CHECK(f.Sample(false, 1.72) == V::kPass);
+	}
+
+	TEST(AttackGateHandsBackWhatNoClipTakes)
+	{
+		GateFixture f;
+		using V = GateFixture::Verdict;
+		// A tap: the game gets press and release together.
+		CHECK(f.Sample(true, 1.00, true) == V::kSwallow);
+		CHECK(f.Sample(false, 1.10) == V::kReplayPress);
+		// A neutral power attack has no rule: handed back as soon as it's recognised.
+		CHECK(f.Sample(true, 2.00, true) == V::kSwallow);
+		CHECK(f.Sample(true, 2.31) == V::kReplayPress);
+		CHECK(f.Sample(true, 2.40) == V::kPass);
+		CHECK(f.Sample(false, 2.50) == V::kPass);
+		CHECK(f.calls.empty());
+		// The backend refuses the clip: vanilla gets its attack.
+		f.fake->accept = false;
+		f.layer.OnButton(W, true, 3.00);
+		CHECK(f.Sample(true, 3.00, true) == V::kSwallow);
+		f.layer.OnButton(W, true, 3.31);
+		CHECK(f.Sample(true, 3.31) == V::kReplayPress);
+		CHECK(f.Sample(false, 3.40) == V::kPass);
+	}
+
+	TEST(AttackGateLeavesOtherAttacksAlone)
+	{
+		GateFixture f;
+		using V = GateFixture::Verdict;
+		const auto passes = [&](double a_at) {
+			const bool press = f.Sample(true, a_at, true) == V::kPass;
+			return f.Sample(false, a_at + 0.1) == V::kPass && press;
+		};
+		f.ctx.weapon = WeaponClass::kRanged;
+		CHECK(passes(1.0));
+		f.ctx.weapon = WeaponClass::kUnarmed;
+		f.ctx.states = anim::Bit(anim::State::kSneaking);
+		CHECK(passes(2.0));
+		f.ctx.states = 0;
+		f.ctx.canAttack = false;  // e.g. first person or power armor
+		CHECK(passes(3.0));
+		f.layer.OnButton(W, true, 3.5);  // and no clip plays then either
+		f.layer.OnButton(LMB, true, 3.5);
+		f.layer.OnButton(LMB, true, 3.9);
+		f.layer.OnButton(LMB, false, 3.95);
+		CHECK(f.calls.empty());
+		f.ctx.canAttack = true;
+		f.fake->replaces = false;  // log backend
+		CHECK(passes(5.0));
+	}
+
+	TEST(AttackGateRecovers)
+	{
+		GateFixture f;
+		using V = GateFixture::Verdict;
+		// Input never recognises anything (e.g. a half-pulled trigger): give up in time.
+		CHECK(f.gate.OnAttackSample(true, true, 1.0) == V::kSwallow);
+		CHECK(f.gate.OnAttackSample(true, false, 1.4) == V::kSwallow);
+		CHECK(f.gate.OnAttackSample(true, false, 1.5) == V::kReplayPress);
+		CHECK(f.gate.OnAttackSample(true, false, 1.6) == V::kPass);
+		// Release lost to a menu: the next real press starts over.
+		CHECK(f.gate.OnAttackSample(true, true, 9.0) == V::kSwallow);
+		CHECK(f.gate.OnAttackSample(false, false, 9.1) == V::kReplayPress);
+	}
+
 	TEST(AnimReplacerFollowsInputEvents)
 	{
 		EventBus bus;
@@ -652,7 +813,7 @@ Clip = guard.hkx
 				return ctx;
 			});
 
-			input::InputLayer layer({}, bus);
+			input::InputLayer layer(HoldConfig(), bus);
 			layer.OnButton(W, true, 1.00);
 			layer.OnButton(LMB, true, 1.00);
 			layer.OnButton(LMB, false, 1.10);  // forward light attack

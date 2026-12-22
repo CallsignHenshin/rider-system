@@ -117,6 +117,11 @@ namespace rcats
 						cfg.anim.idleTemplate = std::string(a_value);
 						return;
 					}
+					if (EqualsIgnoreCase(a_key, "HoldBackVanillaAttack")) {
+						if (const auto on = ParseBool(a_value)) cfg.anim.holdBackVanilla = *on;
+						else BadValue(a_key, a_value);
+						return;
+					}
 				} else if (EqualsIgnoreCase(_section, "Input")) {
 					auto& in = cfg.input;
 					const std::array<std::pair<std::string_view, KeyList*>, 7> bindings{ {
@@ -140,9 +145,11 @@ namespace rcats
 						{ "StickDeadzone", &in.stickDeadzone },
 						{ "TriggerThreshold", &in.triggerThreshold },
 					} };
-					const std::array<std::pair<std::string_view, bool*>, 2> flags{ {
+					const std::array<std::pair<std::string_view, bool*>, 4> flags{ {
 						{ "LogRawInput", &in.logRawInput },
 						{ "HookPlayerControls", &in.hookPlayerControls },
+						{ "HoldForPowerAttack", &in.holdToPower },
+						{ "HookPowerAttackButton", &in.hookPowerButton },
 					} };
 					for (const auto& [name, field] : flags) {
 						if (EqualsIgnoreCase(a_key, name)) {

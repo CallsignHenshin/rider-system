@@ -53,6 +53,9 @@ namespace rcats::anim
 		};
 		if (_backend->Play(request)) {
 			_playing = a_request.slot;
+			if (_backend->ReplacesVanilla()) {
+				_bus.Publish(ReplacementStarted{ a_request.slot });
+			}
 		} else {
 			// The backend couldn't start it, so whatever vanilla does is what the player sees.
 			_playing.reset();

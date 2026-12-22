@@ -20,7 +20,7 @@ Users need F4SE and the matching **Address Library for F4SE Plugins**.
 
 ```
 src/core/     engine-free: config (INI), logging front, event bus, layer registry, key codes
-src/input/    engine-free Input layer: directional attack chords, hold-to-power, input buffer
+src/input/    engine-free Input layer: directional attack chords, power attacks, input buffer
 src/plugin/   engine-facing: F4SE entry points, input sink (CommonLibF4)
 tests/        unit tests for everything engine-free
 res/          default R-CATS.ini

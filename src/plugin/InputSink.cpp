@@ -10,23 +10,6 @@ namespace rcats::plugin
 {
 	namespace
 	{
-		std::optional<std::uint32_t> ToFlatKeyCode(const RE::ButtonEvent& a_event)
-		{
-			const auto id = a_event.QIDCode();
-			switch (a_event.device.get()) {
-			case RE::INPUT_DEVICE::kKeyboard:
-				// Windows virtual-key code, not a scan code; see keys::FromVirtualKey.
-				return keys::FromVirtualKey(id);
-			case RE::INPUT_DEVICE::kMouse:
-				// Mouse ids are 0-7 for buttons, 8/9 for the wheel: same order as our 0x100 block.
-				return id <= 9 ? std::optional{ keys::kMouseOffset + id } : std::nullopt;
-			case RE::INPUT_DEVICE::kGamepad:
-				return keys::FromGamepadIdCode(id);
-			default:
-				return std::nullopt;
-			}
-		}
-
 		std::string_view DeviceName(RE::INPUT_DEVICE a_device) noexcept
 		{
 			switch (a_device) {
@@ -64,6 +47,25 @@ namespace rcats::plugin
 		}
 	}
 
+	std::optional<std::uint32_t> ToFlatKeyCode(const RE::ButtonEvent& a_event)
+	{
+		const auto id = a_event.QIDCode();
+		switch (a_event.device.get()) {
+		case RE::INPUT_DEVICE::kKeyboard:
+			// Windows virtual-key code, not a scan code; see keys::FromVirtualKey.
+			return keys::FromVirtualKey(id);
+		case RE::INPUT_DEVICE::kMouse:
+			// Mouse ids are 0-7 for buttons, 8/9 for the wheel: same order as our 0x100 block.
+			return id <= 9 ? std::optional{ keys::kMouseOffset + id } : std::nullopt;
+		case RE::INPUT_DEVICE::kGamepad:
+			return keys::FromGamepadIdCode(id);
+		default:
+			return std::nullopt;
+		}
+	}
+
+	bool UsingPlayerControlsHook() noexcept { return g_usingPlayerControlsHook; }
+
 	double InputSink::Now() noexcept
 	{
 		using namespace std::chrono;
@@ -96,6 +98,19 @@ namespace rcats::plugin
 		// Once per frame even when the queue is empty: drives hold-to-power and drops holds
 		// whose release we never saw (see InputLayer::Update).
 		_layer.Update(Now());
+	}
+
+	void InputSink::PowerAttack()
+	{
+		const std::scoped_lock lock{ _mutex };
+		_layer.OnPowerAttack(Now());
+	}
+
+	void NotifyPowerAttack()
+	{
+		if (g_sink) {
+			g_sink->PowerAttack();
+		}
 	}
 
 	void InputSink::Observe(const RE::InputEvent& a_event)

@@ -42,10 +42,15 @@ namespace rcats
 		KeyList left{ 0x1E };     // A
 		KeyList right{ 0x20 };    // D
 		KeyList attack{ 0x100, 0x119 };  // Mouse1, PadRT
-		KeyList powerAttack{};    // empty: power attack = hold Attack past the threshold
-	KeyList block{ 0x101, 0x118 };  // Mouse2, PadLT (vanilla's block / aim buttons)
+		// Extra dedicated key. Empty: use the game's own power attack button (PowerButtonHook).
+		KeyList powerAttack{};
+		// Also count holding Attack as a power attack. Off by default: a press is then never
+		// ambiguous, so vanilla light attacks needn't wait for the release.
+		bool holdToPower{ false };
+		bool hookPowerButton{ true };
+		KeyList block{ 0x101, 0x118 };  // Mouse2, PadLT (vanilla's block / aim buttons)
 
-		float powerAttackHoldMs{ 300.0f };  // Attack held this long becomes a power attack
+		float powerAttackHoldMs{ 300.0f };  // Attack held this long is no longer a light attack
 		float chordWindowMs{ 120.0f };      // a direction released this recently still counts
 		float bufferWindowMs{ 250.0f };     // how long an action waits for Combo to consume it
 		float stickDeadzone{ 0.35f };       // left stick magnitude below this is neutral
@@ -69,6 +74,8 @@ namespace rcats
 		// Editor ID of the vanilla dyn_ idle whose event and graph runtime idles copy.
 		// Empty = pick one automatically at game data ready.
 		std::string idleTemplate;
+		// Keep an attack press from the game while a clip may replace it (see AttackGate).
+		bool holdBackVanilla{ true };
 	};
 
 	struct Config

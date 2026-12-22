@@ -118,8 +118,15 @@ namespace rcats::input
 				}
 				CheckPowerHold(a_now);
 			} else if (_attackHeld) {
+				// The release can land past the hold time before another held repeat did (seen
+				// in-game 2026-12-21: 0.34 s hold read as light), so check the time here too.
+				CheckPowerHold(a_now);
 				_attackHeld = false;
-				if (!_powerFiredThisHold) {
+				// Held too long for a light attack, but not ours to claim: vanilla has turned it
+				// into its own power attack by now.
+				const bool vanillaPower = !_config.holdToPower && _config.powerAttack.empty() &&
+				                          a_now - _attackPressedAt >= _config.powerAttackHoldMs / 1000.0;
+				if (!_powerFiredThisHold && !vanillaPower) {
 					Emit(Action::kLightAttack, a_now);
 				}
 			}
@@ -168,6 +175,12 @@ namespace rcats::input
 		_stickY = a_y;
 	}
 
+	void InputLayer::OnPowerAttack(double a_now)
+	{
+		ExpireStaleHolds(a_now);
+		Emit(Action::kPowerAttack, a_now);
+	}
+
 	void InputLayer::Update(double a_now)
 	{
 		// Only expiry here. The power attack is never fired from the per-frame tick: a menu
@@ -178,10 +191,10 @@ namespace rcats::input
 
 	void InputLayer::CheckPowerHold(double a_now)
 	{
-		// Called on a held repeat of Attack, i.e. the engine has just confirmed the button is
-		// still down. Costs at most one frame against the configured hold time.
+		// Called on a held repeat or the release of Attack, i.e. the engine has just confirmed
+		// the button was down until now. Costs at most one frame against the configured hold time.
 		// A dedicated PowerAttack key replaces hold-to-power entirely.
-		if (!_config.powerAttack.empty()) {
+		if (!_config.holdToPower || !_config.powerAttack.empty()) {
 			return;
 		}
 		const double holdSecs = _config.powerAttackHoldMs / 1000.0;

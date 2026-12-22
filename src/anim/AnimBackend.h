@@ -31,6 +31,9 @@ namespace rcats::anim
 
 		[[nodiscard]] virtual std::string_view Name() const noexcept = 0;
 
+		// Whether an accepted Play really shows a clip, so the vanilla attack may be held back.
+		[[nodiscard]] virtual bool ReplacesVanilla() const noexcept = 0;
+
 		// Start the clip, replacing anything this backend is playing. Returns false if it
 		// can't (the caller then treats the slot as vanilla). Accepted means queued, not
 		// necessarily visible yet.
@@ -47,6 +50,7 @@ namespace rcats::anim
 	{
 	public:
 		[[nodiscard]] std::string_view Name() const noexcept override { return "log"; }
+		[[nodiscard]] bool ReplacesVanilla() const noexcept override { return false; }
 		bool Play(const PlayRequest& a_request) override;
 		void Stop() override;
 

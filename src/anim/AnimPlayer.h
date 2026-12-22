@@ -10,6 +10,12 @@
 
 namespace rcats::anim
 {
+	// Published when the backend has taken a clip that really replaces the vanilla animation.
+	struct ReplacementStarted
+	{
+		Slot slot;
+	};
+
 	// Turns AnimReplacer's decisions into playback: takes each AnimRequest off the bus and
 	// hands it to the configured backend, and ends a held clip (block) when its input ends.
 	// Keeping this apart from AnimReplacer means rule matching never knows how clips play,

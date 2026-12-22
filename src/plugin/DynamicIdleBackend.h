@@ -25,6 +25,7 @@ namespace rcats::plugin
 		DynamicIdleBackend(const AnimEngineSupport& a_support, std::string a_templateEditorID);
 
 		[[nodiscard]] std::string_view Name() const noexcept override { return "idle"; }
+		[[nodiscard]] bool ReplacesVanilla() const noexcept override { return _ready; }
 		bool Play(const anim::PlayRequest& a_request) override;
 		void Stop() override;
 
