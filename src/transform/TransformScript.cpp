@@ -1,0 +1,189 @@
+#include "transform/TransformScript.h"
+
+#include "core/Text.h"
+
+#include <algorithm>
+#include <charconv>
+#include <format>
+
+namespace rcats::transform
+{
+	namespace
+	{
+		using text::EqualsIgnoreCase;
+		using text::ParseFloat;
+		using text::Trim;
+
+		std::string_view NextField(std::string_view& a_rest)
+		{
+			const auto comma = a_rest.find(',');
+			const auto field = Trim(a_rest.substr(0, comma));
+			a_rest = comma == std::string_view::npos ? std::string_view{} : a_rest.substr(comma + 1);
+			return field;
+		}
+
+		std::optional<StepKind> ParseKind(std::string_view a_text) noexcept
+		{
+			for (const auto kind : { StepKind::kSound, StepKind::kShader, StepKind::kArt, StepKind::kScreen, StepKind::kSuitOn, StepKind::kSuitOff }) {
+				if (EqualsIgnoreCase(a_text, ToString(kind))) return kind;
+			}
+			return std::nullopt;
+		}
+
+		// "time, kind[, file or form[, seconds]]"
+		std::optional<Step> ParseStep(std::string_view a_text)
+		{
+			Step step;
+			const auto time = ParseFloat(NextField(a_text));
+			const auto kind = ParseKind(NextField(a_text));
+			if (!time || *time < 0.0f || !kind) return std::nullopt;
+			step.time = *time;
+			step.kind = *kind;
+			if (step.kind == StepKind::kSuitOn || step.kind == StepKind::kSuitOff) return step;
+
+			const auto target = NextField(a_text);
+			if (step.kind == StepKind::kSound) {
+				if (target.empty()) return std::nullopt;
+				step.file = std::string(target);
+				return step;
+			}
+			auto form = ParseFormRef(target);
+			if (!form) return std::nullopt;
+			step.form = std::move(*form);
+			if (const auto seconds = NextField(a_text); !seconds.empty()) {
+				const auto value = ParseFloat(seconds);
+				// Negative means "forever" to the engine; a test effect should never get stuck on.
+				if (!value || *value <= 0.0f) return std::nullopt;
+				step.seconds = *value;
+			}
+			return step;
+		}
+	}
+
+	std::string_view ToString(StepKind a_kind) noexcept
+	{
+		switch (a_kind) {
+		case StepKind::kSound: return "Sound";
+		case StepKind::kShader: return "Shader";
+		case StepKind::kArt: return "Art";
+		case StepKind::kScreen: return "Screen";
+		case StepKind::kSuitOn: return "SuitOn";
+		case StepKind::kSuitOff: return "SuitOff";
+		}
+		return "?";
+	}
+
+	std::optional<FormRef> ParseFormRef(std::string_view a_text)
+	{
+		const auto colon = a_text.rfind(':');
+		if (colon == std::string_view::npos) return std::nullopt;
+		const auto plugin = Trim(a_text.substr(0, colon));
+		auto digits = Trim(a_text.substr(colon + 1));
+		if (digits.starts_with("0x") || digits.starts_with("0X")) digits.remove_prefix(2);
+		std::uint32_t id = 0;
+		const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), id, 16);
+		if (plugin.empty() || digits.empty() || error != std::errc{} || end != digits.data() + digits.size() || id == 0 || id > 0xFFFFFF) {
+			return std::nullopt;
+		}
+		return FormRef{ std::string(plugin), id };
+	}
+
+	TransformLoadResult ParseTransformSetup(std::string_view a_text)
+	{
+		TransformLoadResult result;
+		std::string section;
+		text::ForEachLine(a_text, [&](std::size_t a_lineNo, std::string_view a_line) {
+			const auto line = Trim(a_line.substr(0, a_line.find_first_of(";#")));
+			if (line.empty()) return;
+			const auto warn = [&](std::string_view a_what) {
+				result.warnings.push_back(std::format("line {}: {} '{}'", a_lineNo, a_what, line));
+			};
+			if (line.front() == '[') {
+				section = line.back() == ']' ? std::string(Trim(line.substr(1, line.size() - 2))) : std::string{};
+				if (section.empty()) warn("malformed section header");
+				return;
+			}
+			const auto eq = line.find('=');
+			if (eq == std::string_view::npos) {
+				warn("expected key=value, got");
+				return;
+			}
+			const auto key = Trim(line.substr(0, eq));
+			const auto value = Trim(line.substr(eq + 1));
+
+			auto& setup = result.setup;
+			if (EqualsIgnoreCase(section, "Items")) {
+				auto* target = EqualsIgnoreCase(key, "Belt") ? &setup.belt : EqualsIgnoreCase(key, "Suit") ? &setup.suit : nullptr;
+				if (!target) {
+					warn("unknown setting");
+				} else if (!value.empty() && !(*target = ParseFormRef(value))) {
+					warn("expected Plugin.esp:0xID, got");
+				}
+				return;
+			}
+			auto* sequence = EqualsIgnoreCase(section, "Henshin") ? &setup.henshin :
+			                 EqualsIgnoreCase(section, "HenshinFull") ? &setup.henshinFull :
+			                 EqualsIgnoreCase(section, "Revert") ? &setup.revert : nullptr;
+			if (sequence && EqualsIgnoreCase(key, "Clip")) {
+				sequence->clip = std::string(value);
+			} else if (sequence && EqualsIgnoreCase(key, "Step")) {
+				if (auto step = ParseStep(value)) sequence->steps.push_back(std::move(*step));
+				else warn("can't read step");
+			} else {
+				warn("unknown setting");
+			}
+		});
+
+		const auto finish = [&](Sequence& a_sequence, StepKind a_needed, std::string_view a_name) {
+			std::ranges::stable_sort(a_sequence.steps, {}, &Step::time);
+			// Without it the button would play the show and change nothing.
+			if (result.setup.Usable() && std::ranges::find(a_sequence.steps, a_needed, &Step::kind) == a_sequence.steps.end()) {
+				a_sequence.steps.push_back({ a_sequence.steps.empty() ? 0.0 : a_sequence.steps.back().time, a_needed });
+				result.warnings.push_back(std::format("[{}] has no {} step; added one at the end", a_name, ToString(a_needed)));
+			}
+		};
+		finish(result.setup.henshin, StepKind::kSuitOn, "Henshin");
+		if (!result.setup.henshinFull.Empty()) finish(result.setup.henshinFull, StepKind::kSuitOn, "HenshinFull");
+		finish(result.setup.revert, StepKind::kSuitOff, "Revert");
+		return result;
+	}
+
+	const Sequence& TransformSetup::Pick(bool a_suitWorn, bool a_enemiesNear) const noexcept
+	{
+		if (a_suitWorn) return revert;
+		return a_enemiesNear || henshinFull.Empty() ? henshin : henshinFull;
+	}
+
+	void Sequencer::Start(Sequence a_sequence)
+	{
+		_sequence = std::move(a_sequence);
+		_next = 0;
+		_elapsed = 0.0;
+	}
+
+	void Sequencer::Cancel() noexcept
+	{
+		_next = _sequence.steps.size();
+	}
+
+	void Sequencer::Advance(double a_seconds, const std::function<void(const Step&)>& a_run)
+	{
+		if (!Active()) return;
+		_elapsed += a_seconds;
+		while (Active() && _sequence.steps[_next].time <= _elapsed) {
+			a_run(_sequence.steps[_next++]);
+		}
+	}
+
+	ChordGate::Verdict ChordGate::OnSample(const Sample& a_sample, const std::function<bool()>& a_claim)
+	{
+		const bool wasDown = _last && _last->down;
+		const bool repeat = _last == a_sample;
+		_last = a_sample;
+		if (!repeat && !wasDown) {
+			_ours = a_sample.down && a_claim();
+			return _ours ? Verdict::kTrigger : Verdict::kPass;
+		}
+		return _ours ? Verdict::kSwallow : Verdict::kPass;
+	}
+}

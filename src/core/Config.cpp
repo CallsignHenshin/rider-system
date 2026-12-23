@@ -124,11 +124,11 @@ namespace rcats
 					}
 				} else if (EqualsIgnoreCase(_section, "Input")) {
 					auto& in = cfg.input;
-					const std::array<std::pair<std::string_view, KeyList*>, 7> bindings{ {
+					const std::array<std::pair<std::string_view, KeyList*>, 8> bindings{ {
 						{ "Forward", &in.forward }, { "Back", &in.back },
 						{ "Left", &in.left }, { "Right", &in.right },
 						{ "Attack", &in.attack }, { "PowerAttack", &in.powerAttack },
-						{ "Block", &in.block },
+						{ "Block", &in.block }, { "Transform", &in.transform },
 					} };
 					for (const auto& [name, list] : bindings) {
 						if (EqualsIgnoreCase(a_key, name)) {

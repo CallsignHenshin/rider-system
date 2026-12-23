@@ -6,6 +6,7 @@
 #include "InputSink.h"
 #include "PlayerContext.h"
 #include "PowerButtonHook.h"
+#include "TransformHook.h"
 
 #include "anim/AnimPlayer.h"
 #include "anim/AnimReplacer.h"
@@ -165,6 +166,15 @@ namespace
 		return true;
 	}
 
+	bool InstallTransform()
+	{
+		if (!g_input || !g_animPlayer) {
+			rcats::log::Warn("Transform: needs the Input and AnimReplacer layers; off");
+			return false;
+		}
+		return rcats::plugin::InstallTransform(g_bus, g_config.input, []() { return g_input->IsBlocking(); });
+	}
+
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{
 		if (!a_msg) {
@@ -192,12 +202,14 @@ namespace
 					g_idleBackend->OnGameDataReady();
 				}
 			}
+			rcats::plugin::TransformDataReady();
 			break;
 		case F4SE::MessagingInterface::kPreLoadGame:
 		case F4SE::MessagingInterface::kNewGame:
 			if (g_animPlayer) {
 				g_animPlayer->Reset();
 			}
+			rcats::plugin::ResetTransform();
 			break;
 		default:
 			break;
@@ -237,6 +249,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 
 	g_layers.Register(rcats::LayerId::kInput, &InstallInput);
 	g_layers.Register(rcats::LayerId::kAnimReplacer, &InstallAnimReplacer);
+	g_layers.Register(rcats::LayerId::kTransform, &InstallTransform);
 	g_layers.InstallAll(g_config);
 
 	const auto messaging = F4SE::GetMessagingInterface();

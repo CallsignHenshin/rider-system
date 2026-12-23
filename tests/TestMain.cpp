@@ -10,6 +10,7 @@
 #include "core/LayerRegistry.h"
 #include "core/Log.h"
 #include "input/InputLayer.h"
+#include "transform/TransformScript.h"
 
 #include <cstdio>
 #include <functional>
@@ -853,6 +854,137 @@ Clip = guard.hkx
 		CHECK(anim::HeldClipReplaced(false, 3000ms));          // a stimpak took over: leave it
 		CHECK(!anim::HeldClipReplaced(false, 100ms));          // quick tap, may still be loading
 		CHECK(!anim::HeldClipReplaced(std::nullopt, 3000ms));  // unknown: don't risk getting stuck
+	}
+
+	TEST(TransformFormRefs)
+	{
+		using transform::ParseFormRef;
+		const auto ref = ParseFormRef(" My Mod.esp : 0x800 ");
+		CHECK(ref && ref->plugin == "My Mod.esp" && ref->id == 0x800);
+		CHECK(ParseFormRef("Fallout4.esm:1E55D6")->id == 0x1E55D6);
+		CHECK(!ParseFormRef("Fallout4.esm"));
+		CHECK(!ParseFormRef("Fallout4.esm:0xZZ"));
+		CHECK(!ParseFormRef("Fallout4.esm:0x01001234"));  // has a load order part
+		CHECK(!ParseFormRef(":0x800"));
+	}
+
+	TEST(TransformSetupParses)
+	{
+		using namespace transform;
+		const auto r = ParseTransformSetup(
+			"[Items]\nBelt = A.esp:0x802\nSuit = A.esp:0x800\n"
+			"[Henshin]\nClip = a\\b.hkx\nStep = 3.0, SuitOn\nStep = 0.5, Sound, Sound\\x.wav ; note\n"
+			"Step = 2, Shader, Fallout4.esm:0x6F122, 1.5\nStep = 2, Screen, Fallout4.esm:0x64C26\n"
+			"Step = 1, Shader, Fallout4.esm:0x6F122, -1\nStep = 1, Dance\n"
+			"[Revert]\nStep = 1, Sound, Sound\\y.wav\n");
+		CHECK(r.setup.Usable());
+		CHECK(r.setup.henshin.clip == "a\\b.hkx");
+		const auto& steps = r.setup.henshin.steps;
+		CHECK(steps.size() == 4);
+		CHECK(steps[0].kind == StepKind::kSound && steps[0].file == "Sound\\x.wav");
+		CHECK(steps[1].kind == StepKind::kShader && steps[1].seconds == 1.5f);
+		CHECK(steps[2].kind == StepKind::kScreen);  // same time: file order kept
+		CHECK(steps[3].kind == StepKind::kSuitOn);
+		CHECK(r.setup.revert.steps.size() == 2 && r.setup.revert.steps[1].kind == StepKind::kSuitOff);  // added
+		CHECK(r.warnings.size() == 3);  // endless shader, unknown kind, missing SuitOff
+		CHECK(!ParseTransformSetup("[Items]\nBelt =\nSuit =\n").setup.Usable());
+		CHECK(ParseTransformSetup("[Items]\nBelt =\nSuit =\n").warnings.empty());
+	}
+
+	TEST(TransformSequencerRunsOnTime)
+	{
+		using namespace transform;
+		Sequence seq;
+		seq.steps = { { 0.0, StepKind::kSound }, { 1.0, StepKind::kShader }, { 1.0, StepKind::kSuitOn }, { 2.0, StepKind::kArt } };
+		std::vector<StepKind> ran;
+		const auto run = [&](const Step& a_step) { ran.push_back(a_step.kind); };
+		Sequencer s;
+		s.Advance(5.0, run);
+		CHECK(ran.empty() && !s.Active());
+		s.Start(seq);
+		s.Advance(0.0, run);
+		CHECK(ran.size() == 1);
+		s.Advance(0.9, run);
+		CHECK(ran.size() == 1);
+		s.Advance(0.2, run);
+		CHECK(ran.size() == 3 && ran.back() == StepKind::kSuitOn);
+		s.Cancel();
+		s.Advance(5.0, run);
+		CHECK(ran.size() == 3 && !s.Active());
+		s.Start(seq);
+		s.Advance(9.0, run);
+		CHECK(ran.size() == 7 && !s.Active());
+	}
+
+	TEST(TransformChordGate)
+	{
+		using transform::ChordGate;
+		using V = ChordGate::Verdict;
+		bool claim = false;
+		int asked = 0;
+		const auto claims = [&]() { ++asked; return claim; };
+		ChordGate gate;
+		std::uint32_t time = 0;
+		const auto next = [&](bool a_down) { return ChordGate::Sample{ a_down, 0.0f, ++time }; };
+		// Not ours on the press: still not ours if block is added while it's down.
+		CHECK(gate.OnSample(next(true), claims) == V::kPass);
+		claim = true;
+		CHECK(gate.OnSample(next(true), claims) == V::kPass);
+		CHECK(gate.OnSample(next(false), claims) == V::kPass);
+		CHECK(asked == 1);
+		// Ours on the press: the game sees nothing of it, even if block is let go first.
+		CHECK(gate.OnSample(next(true), claims) == V::kTrigger);
+		claim = false;
+		CHECK(gate.OnSample(next(true), claims) == V::kSwallow);
+		CHECK(gate.OnSample(next(false), claims) == V::kSwallow);
+		CHECK(gate.OnSample(next(true), claims) == V::kPass);
+	}
+
+	TEST(TransformChordGateSharedByReceivers)
+	{
+		using transform::ChordGate;
+		using V = ChordGate::Verdict;
+		bool claim = true;
+		int asked = 0;
+		const auto claims = [&]() { ++asked; return claim; };
+		ChordGate gate;
+		// Favorites and the menus each get the same press and release: one trigger, no leaks.
+		CHECK(gate.OnSample({ true, 0.0f, 10 }, claims) == V::kTrigger);
+		CHECK(gate.OnSample({ true, 0.0f, 10 }, claims) == V::kSwallow);
+		CHECK(gate.OnSample({ true, 0.1f, 20 }, claims) == V::kSwallow);
+		CHECK(gate.OnSample({ true, 0.1f, 20 }, claims) == V::kSwallow);
+		CHECK(gate.OnSample({ false, 0.2f, 30 }, claims) == V::kSwallow);
+		CHECK(gate.OnSample({ false, 0.2f, 30 }, claims) == V::kSwallow);
+		CHECK(asked == 1);
+		// Not ours: both see all of it, even if the answer would change in between.
+		claim = false;
+		CHECK(gate.OnSample({ true, 0.0f, 40 }, claims) == V::kPass);
+		claim = true;
+		CHECK(gate.OnSample({ true, 0.0f, 40 }, claims) == V::kPass);
+		CHECK(gate.OnSample({ false, 0.1f, 50 }, claims) == V::kPass);
+		CHECK(gate.OnSample({ false, 0.1f, 50 }, claims) == V::kPass);
+		CHECK(asked == 2);
+		CHECK(gate.OnSample({ true, 0.0f, 60 }, claims) == V::kTrigger);
+	}
+
+	TEST(TransformPicksSequence)
+	{
+		using namespace transform;
+		const std::string items = "[Items]\nBelt = A.esp:0x802\nSuit = A.esp:0x800\n[Henshin]\nStep = 1, SuitOn\n[Revert]\nStep = 1, SuitOff\n";
+		const auto quick = ParseTransformSetup(items);
+		CHECK(quick.warnings.empty());
+		CHECK(&quick.setup.Pick(false, false) == &quick.setup.henshin);  // no full one: always the quick one
+		const auto both = ParseTransformSetup(items + "[HenshinFull]\nClip = long.hkx\n");
+		CHECK(both.warnings.size() == 1 && both.setup.henshinFull.steps.size() == 1);  // SuitOn added
+		CHECK(&both.setup.Pick(false, false) == &both.setup.henshinFull);
+		CHECK(&both.setup.Pick(false, true) == &both.setup.henshin);
+		CHECK(&both.setup.Pick(true, false) == &both.setup.revert);
+	}
+
+	TEST(TransformKeyConfig)
+	{
+		CHECK(ParseConfig("").config.input.transform == KeyList{ *keys::Parse("PadDPadUp") });
+		CHECK(ParseConfig("[Input]\nTransform = none\n").config.input.transform.empty());
 	}
 }
 

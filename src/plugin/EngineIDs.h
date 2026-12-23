@@ -41,6 +41,11 @@
 // Actor::IsSneaking, Actor::GetEquippedItem, PowerArmor::ActorInPowerArmor — compared by
 //   disassembly on OG and AE (2026-12-21): same fields read, same calls made. NG has the IDs.
 //
+// Transform (equip, effects, sound, UI) - CommonLibF4's IDs, repeated here so they can be checked
+//   before its wrappers use them. The functions were compared by disassembly on OG and AE
+//   (2026-12-22): same arguments, same work. NG has the IDs. Papyrus EquipItem / UnequipItem
+//   show how to pass the equip arguments (queued, stack -1 when unequipping).
+//
 // BSStringPool::GetEntry / Entry::Release (used by every BSFixedString, including the idle
 //   fields we write) come from CommonLibF4 unchanged: Release (OG 1204430, AE 2268720) has the same
 //   prologue, null check and pool-lock test; GetEntry takes the same (Entry*&, const char*,
@@ -61,6 +66,25 @@ namespace rcats::plugin::ids
 	inline constexpr REL::ID PowerArmor_ActorInPowerArmor{ 1176757, 2219437, 2219437 };
 	inline constexpr REL::ID PlayerControls_DoAction{ 818081, 2234796, 2234796 };
 	inline constexpr REL::ID PlayerCamera_Singleton{ 1171980, 2688801, 4796065 };
+
+	inline constexpr REL::ID ActorEquipManager_Singleton{ 1174340, 2690994, 4798287 };
+	inline constexpr REL::ID ActorEquipManager_EquipObject{ 988029, 2231392, 2231392 };
+	inline constexpr REL::ID ActorEquipManager_UnequipObject{ 1292493, 2231395, 2231395 };
+	inline constexpr REL::ID BGSObjectInstance_ctor{ 1095748, 2197563, 2197563 };
+	inline constexpr REL::ID TESObjectREFR_ApplyArtObject{ 357908, 2205200, 2205200 };
+	inline constexpr REL::ID TESObjectREFR_ApplyEffectShader{ 652173, 2205201, 2205201 };
+	inline constexpr REL::ID ImageSpaceModifier_Trigger{ 179769, 2199906, 2199906 };
+	inline constexpr REL::ID BSAudioManager_Singleton{ 1321158, 2703058, 2703058 };
+	inline constexpr REL::ID BSAudioManager_GetSoundHandleByFile{ 37039, 2267103, 2267103 };
+	inline constexpr REL::ID BSSoundHandle_Play{ 384073, 2267042, 2267042 };
+	inline constexpr REL::ID BSSoundHandle_IsValid{ 1154607, 2267048, 2267048 };
+	inline constexpr REL::ID BSResourceID_GenerateFromPath{ 570861, 2269259, 2269259 };
+	inline constexpr REL::ID TESDataHandler_Singleton{ 711558, 2688883, 4796135 };
+	inline constexpr REL::ID UI_Singleton{ 548587, 2689028, 4796314 };
+	// The game's own "enemies are nearby" test (hostile actors within its distance settings);
+	// same checks on OG and AE, and callers pass null when they don't want the list.
+	inline constexpr REL::ID ProcessLists_Singleton{ 1569706, 2688869, 4796160 };
+	inline constexpr REL::ID ProcessLists_AreHostileActorsNear{ 1053584, 2234105, 2234105 };
 
 	// First bytes of SetupSpecialIdle, identical on OG and AE:
 	//   mov [rsp+10h],rbx / mov [rsp+18h],r8d / push rbp,rsi,rdi,r12-r15 / lea rbp,[rsp-17h]

@@ -1,0 +1,24 @@
+#pragma once
+
+#include "core/Config.h"
+#include "core/EventBus.h"
+
+#include <functional>
+
+namespace rcats::plugin
+{
+	// Transform prototype: block + a button (D-pad up) while wearing the belt plays the henshin
+	// or revert sequence from R-CATS_Transform.ini and puts the suit on or takes it off.
+	//
+	// The button is claimed by hooking PerformInputProcessing of MenuControls and of
+	// FavoritesManager. The second is what opens favorites on D-pad up: it is an input receiver of
+	// its own, not a menu control, and it acts when the button is let go.
+	// a_isBlocking says whether Block is held.
+	bool InstallTransform(EventBus& a_bus, const InputConfig& a_input, std::function<bool()> a_isBlocking);
+
+	// At kGameDataReady: checks that the configured belt, suit and effects exist, and logs it.
+	void TransformDataReady();
+
+	// Before a save loads or a new game starts: forget the running sequence and stored outfit.
+	void ResetTransform();
+}

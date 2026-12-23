@@ -49,6 +49,7 @@ namespace rcats
 		bool holdToPower{ false };
 		bool hookPowerButton{ true };
 		KeyList block{ 0x101, 0x118 };  // Mouse2, PadLT (vanilla's block / aim buttons)
+		KeyList transform{ 0x10A };  // PadDPadUp; only counts while Block is held
 
 		float powerAttackHoldMs{ 300.0f };  // Attack held this long is no longer a light attack
 		float chordWindowMs{ 120.0f };      // a direction released this recently still counts
