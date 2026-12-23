@@ -14,7 +14,11 @@ namespace rcats::plugin
 	// FavoritesManager. The second is what opens favorites on D-pad up: it is an input receiver of
 	// its own, not a menu control, and it acts when the button is let go.
 	// a_isBlocking says whether Block is held.
-	bool InstallTransform(EventBus& a_bus, const InputConfig& a_input, std::function<bool()> a_isBlocking);
+	//
+	// Camera shots: ThirdPersonState::Update is hooked to place the camera after the game has.
+	// The camera never leaves its normal state, so when a shot stops, for whatever reason, the
+	// game's own camera is back on the next frame.
+	bool InstallTransform(EventBus& a_bus, const Config& a_config, std::function<bool()> a_isBlocking);
 
 	// At kGameDataReady: checks that the configured belt, suit and effects exist, and logs it.
 	void TransformDataReady();

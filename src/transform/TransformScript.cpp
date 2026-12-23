@@ -126,9 +126,17 @@ namespace rcats::transform
 			                 EqualsIgnoreCase(section, "Revert") ? &setup.revert : nullptr;
 			if (sequence && EqualsIgnoreCase(key, "Clip")) {
 				sequence->clip = std::string(value);
+			} else if (sequence && EqualsIgnoreCase(key, "CameraPath")) {
+				sequence->cameraPath = std::string(value);
+			} else if (sequence && EqualsIgnoreCase(key, "Length")) {
+				if (const auto length = ParseFloat(value); length && *length > 0.0f && *length < 600.0f) sequence->length = *length;
+				else warn("can't read length");
 			} else if (sequence && EqualsIgnoreCase(key, "Step")) {
 				if (auto step = ParseStep(value)) sequence->steps.push_back(std::move(*step));
 				else warn("can't read step");
+			} else if (sequence && EqualsIgnoreCase(key, "Camera")) {
+				if (const auto shot = ParseCameraKey(value)) sequence->camera.push_back(*shot);
+				else warn("can't read camera shot");
 			} else {
 				warn("unknown setting");
 			}
@@ -136,6 +144,7 @@ namespace rcats::transform
 
 		const auto finish = [&](Sequence& a_sequence, StepKind a_needed, std::string_view a_name) {
 			std::ranges::stable_sort(a_sequence.steps, {}, &Step::time);
+			std::ranges::stable_sort(a_sequence.camera, {}, &CameraKey::time);
 			// Without it the button would play the show and change nothing.
 			if (result.setup.Usable() && std::ranges::find(a_sequence.steps, a_needed, &Step::kind) == a_sequence.steps.end()) {
 				a_sequence.steps.push_back({ a_sequence.steps.empty() ? 0.0 : a_sequence.steps.back().time, a_needed });
@@ -146,6 +155,11 @@ namespace rcats::transform
 		if (!result.setup.henshinFull.Empty()) finish(result.setup.henshinFull, StepKind::kSuitOn, "HenshinFull");
 		finish(result.setup.revert, StepKind::kSuitOff, "Revert");
 		return result;
+	}
+
+	double Sequence::Duration() const noexcept
+	{
+		return std::max({ length, steps.empty() ? 0.0 : steps.back().time, camera.empty() ? 0.0 : camera.back().time });
 	}
 
 	const Sequence& TransformSetup::Pick(bool a_suitWorn, bool a_enemiesNear) const noexcept

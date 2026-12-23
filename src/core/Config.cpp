@@ -122,6 +122,17 @@ namespace rcats
 						else BadValue(a_key, a_value);
 						return;
 					}
+				} else if (EqualsIgnoreCase(_section, "Transform")) {
+					if (EqualsIgnoreCase(a_key, "Invulnerable")) {
+						if (const auto on = ParseBool(a_value)) cfg.transformInvulnerable = *on;
+						else BadValue(a_key, a_value);
+						return;
+					}
+					if (EqualsIgnoreCase(a_key, "Camera")) {
+						if (const auto on = ParseBool(a_value)) cfg.transformCamera = *on;
+						else BadValue(a_key, a_value);
+						return;
+					}
 				} else if (EqualsIgnoreCase(_section, "Input")) {
 					auto& in = cfg.input;
 					const std::array<std::pair<std::string_view, KeyList*>, 8> bindings{ {

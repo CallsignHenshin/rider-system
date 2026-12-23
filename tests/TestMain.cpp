@@ -10,8 +10,11 @@
 #include "core/LayerRegistry.h"
 #include "core/Log.h"
 #include "input/InputLayer.h"
+#include "input/PressFilter.h"
+#include "transform/CameraPath.h"
 #include "transform/TransformScript.h"
 
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <stdexcept>
@@ -979,6 +982,193 @@ Clip = guard.hkx
 		CHECK(&both.setup.Pick(false, false) == &both.setup.henshinFull);
 		CHECK(&both.setup.Pick(false, true) == &both.setup.henshin);
 		CHECK(&both.setup.Pick(true, false) == &both.setup.revert);
+	}
+
+	TEST(CameraKeysParse)
+	{
+		using namespace transform;
+		const auto cut = ParseCameraKey("2.5, cut, -30, 90, 110, 105");
+		CHECK(cut && cut->time == 2.5 && cut->move == CameraMove::kCut);
+		CHECK(cut && cut->pose.angle == -30.0f && cut->pose.distance == 90.0f && cut->pose.height == 110.0f && cut->pose.look == 105.0f);
+		CHECK(ParseCameraKey("4, MOVE, 0, 50, 70, 70")->move == CameraMove::kMove);
+		CHECK(ParseCameraKey("9, end")->move == CameraMove::kEnd);
+		for (const auto bad : { "", "1", "1, cut", "1, cut, 0, 90, 110", "1, cut, 0, 90, 110, 105, 3", "1, spin, 0, 90, 110, 105",
+				 "-1, end", "1, cut, 0, 0, 110, 105", "1, cut, x, 90, 110, 105", "1, end, 5" }) {
+			CHECK(!ParseCameraKey(bad));
+		}
+		const auto r = ParseTransformSetup("[HenshinFull]\nClip = a.hkx\nCamera = 5, end\nCamera = 1, cut, 0, 90, 110, 105\nCamera = 2, cut\n");
+		CHECK(r.warnings.size() == 1);
+		CHECK(r.setup.henshinFull.camera.size() == 2 && r.setup.henshinFull.camera[0].time == 1.0);
+	}
+
+	TEST(CameraTrackPlays)
+	{
+		using namespace transform;
+		CameraTrack track;
+		CHECK(!track.Active() && !track.Current());
+		track.Start({ *ParseCameraKey("1, cut, 0, 100, 100, 100"), *ParseCameraKey("2, cut, 90, 50, 70, 70"),
+			*ParseCameraKey("4, move, 270, 150, 30, 90"), *ParseCameraKey("5, end") });
+		CHECK(track.Active() && !track.Current());  // the game's camera until the first shot
+		track.Advance(1.5);
+		CHECK(track.Current()->distance == 100.0f);  // holds until the cut
+		track.Advance(0.5);
+		CHECK(track.Current()->angle == 90.0f);
+		track.Advance(1.0);
+		CHECK(track.Current()->angle == 180.0f && track.Current()->distance == 100.0f);  // halfway
+		track.Advance(1.5);
+		CHECK(track.Current()->angle == 270.0f);
+		track.Advance(0.5);
+		CHECK(!track.Active() && !track.Current());
+		track.Start({ *ParseCameraKey("0, cut, 0, 100, 100, 100"), *ParseCameraKey("5, end") });
+		CHECK(track.Current().has_value());
+		track.Cancel();
+		CHECK(!track.Active() && !track.Current());
+		track.Start({});
+		CHECK(!track.Active() && !track.Current());
+	}
+
+	TEST(CameraPlacement)
+	{
+		using namespace transform;
+		const auto near = [](const Vec3& a_v, float a_x, float a_y, float a_z) {
+			return std::abs(a_v.x - a_x) < 0.01f && std::abs(a_v.y - a_y) < 0.01f && std::abs(a_v.z - a_z) < 0.01f;
+		};
+		// Player faces north (+Y); a camera in front of them looks south, so its right is west.
+		const auto front = PlaceCamera({ 0.0f, 100.0f, 90.0f, 90.0f }, { 10.0f, 20.0f, 30.0f }, 0.0f);
+		CHECK(near(front.position, 10.0f, 120.0f, 120.0f));
+		CHECK(near(front.forward, 0.0f, -1.0f, 0.0f) && near(front.right, -1.0f, 0.0f, 0.0f) && near(front.up, 0.0f, 0.0f, 1.0f));
+		// 90 = the player's right: east when they face north, south when they face east.
+		CHECK(near(PlaceCamera({ 90.0f, 100.0f, 0.0f, 0.0f }, {}, 0.0f).position, 100.0f, 0.0f, 0.0f));
+		CHECK(near(PlaceCamera({ 90.0f, 100.0f, 0.0f, 0.0f }, {}, 1.5707963f).position, 0.0f, -100.0f, 0.0f));
+		// From below: looks up, and the axes stay square.
+		const auto low = PlaceCamera({ 30.0f, 100.0f, 20.0f, 120.0f }, {}, 1.0f);
+		CHECK(low.forward.z > 0.6f && low.up.z > 0.6f && std::abs(low.right.z) < 0.001f);
+		CHECK(std::abs(low.forward.x * low.up.x + low.forward.y * low.up.y + low.forward.z * low.up.z) < 0.001f);
+
+		CHECK(near(*KeepClear(front, 1.0f), 10.0f, 108.0f, 120.0f));  // always a little inside
+		CHECK(near(*KeepClear(front, 0.6f), 10.0f, 68.0f, 120.0f));
+		CHECK(!KeepClear(front, 0.3f));  // no room
+	}
+
+	TEST(PressFilterHoldsBackNewPresses)
+	{
+		input::PressFilter filter;
+		CHECK(!filter.Hides(1, true, false));   // block, held from before
+		CHECK(!filter.Hides(1, true, true));
+		CHECK(filter.Hides(2, true, true));     // new press
+		CHECK(!filter.Hides(1, false, true));   // the old one's release still arrives
+		CHECK(filter.Hides(1, true, true));     // pressed again: hidden
+		CHECK(filter.Hides(1, false, true));
+		CHECK(filter.Hides(2, true, false));    // still held when the block ends: hidden to the end
+		CHECK(filter.Hides(2, false, false));
+		CHECK(!filter.Hides(2, true, false));
+		CHECK(!filter.Hides(2, false, true));
+		CHECK(!filter.Hides(3, false, true));   // a release out of nowhere
+	}
+
+	constexpr std::string_view kPathJson = R"({
+		"name": "Te\"st", "extra": [1, {"a": null, "b": [true, false]}], "duration": 3.0,
+		"camera_start": 0.5, "camera_end": 2.0,
+		"frames": [
+			{"t": 0.0, "pos": [0, -100, 120], "rot": [0, 0, 0, 1], "yaw": 0.0},
+			{"t": 1.0, "pos": [0, -50, 100.0], "rot": [0, 0, 0, -1]},
+			{"t": 2.0, "pos": [100, 0, 1e2], "rot": [0, 0, 0.70710678, 0.70710678]}
+		]
+	})";
+
+	TEST(CameraPathParses)
+	{
+		using namespace transform;
+		const auto path = ParseCameraPath(kPathJson);
+		CHECK(path && path->frames.size() == 3 && path->duration == 3.0 && path->start == 0.5 && path->end == 2.0);
+
+		const auto frames = [](std::string a_frames) { return ParseCameraPath("{\"frames\": [" + a_frames + "]}"); };
+		const std::string a = R"({"t": 0, "pos": [0, 0, 0], "rot": [0, 0, 0, 1]})";
+		const std::string b = R"({"t": 1, "pos": [0, 0, 0], "rot": [0, 0, 0, 1]})";
+		CHECK(frames(a + "," + b) && frames(a + "," + b)->end == 1.0);
+		CHECK(!frames(""));
+		CHECK(!frames(a));                                                   // no time to show it
+		CHECK(!frames(b + "," + a));                                         // out of order
+		CHECK(!frames(a + "," + b + ","));                                   // broken JSON
+		CHECK(!frames(a + R"(,{"t": 1, "pos": [0, 0, 0]})"));                // no rotation
+		CHECK(!frames(a + R"(,{"t": 1, "pos": [0, 0], "rot": [0, 0, 0, 1]})"));
+		CHECK(!frames(a + R"(,{"t": 1, "pos": [0, 0, 0], "rot": [0, 0, 0, 0]})"));
+		CHECK(!ParseCameraPath(""));
+		CHECK(!ParseCameraPath(kPathJson.substr(0, kPathJson.size() / 2)));  // cut off
+		CHECK(!ParseCameraPath(std::string(kPathJson) + "x"));
+		CHECK(!ParseCameraPath("{\"x\": " + std::string(100000, '[')));      // must not run out of stack
+	}
+
+	bool Near(const transform::Vec3& a_v, float a_x, float a_y, float a_z)
+	{
+		return std::abs(a_v.x - a_x) < 0.01f && std::abs(a_v.y - a_y) < 0.01f && std::abs(a_v.z - a_z) < 0.01f;
+	}
+
+	TEST(PathTrackPlays)
+	{
+		using namespace transform;
+		PathTrack track;
+		CHECK(!track.Active() && !track.Current());
+		track.Start(std::make_shared<const CameraPath>(*ParseCameraPath(kPathJson)));
+		CHECK(track.Active() && !track.Current());  // before camera_start
+		track.Advance(0.5);
+		CHECK(Near(track.Current()->frame.position, 0.0f, -75.0f, 110.0f));
+		CHECK(std::abs(track.Current()->frame.rotation.w) > 0.999f);  // q and -q: no turn between them
+		track.Advance(1.0);
+		const auto turning = PlacePathFrame(track.Current()->frame, {}, 0.0f);
+		CHECK(Near(turning.forward, -0.7071f, 0.7071f, 0.0f));  // half of a quarter turn left
+		track.Advance(0.6);  // 0.1 s past the end: half way back, holding the last frame
+		CHECK(std::abs(track.Current()->weight - 0.5f) < 0.01f);
+		CHECK(Near(track.Current()->frame.position, 100.0f, 0.0f, 100.0f));
+		track.Advance(0.11);
+		CHECK(!track.Active() && !track.Current());
+		track.Start(nullptr);
+		CHECK(!track.Active());
+	}
+
+	TEST(PathFrameToWorld)
+	{
+		using namespace transform;
+		const PathFrame behind{ 0.0, { 10.0f, -100.0f, 120.0f }, {} };
+		const auto north = PlacePathFrame(behind, { 1.0f, 2.0f, 3.0f }, 0.0f);
+		CHECK(Near(north.position, 11.0f, -98.0f, 123.0f));
+		CHECK(Near(north.right, 1.0f, 0.0f, 0.0f) && Near(north.forward, 0.0f, 1.0f, 0.0f) && Near(north.up, 0.0f, 0.0f, 1.0f));
+		// Facing east (+X): behind is west, the player's right is south.
+		const auto east = PlacePathFrame(behind, {}, 1.5707963f);
+		CHECK(Near(east.position, -100.0f, -10.0f, 120.0f));
+		CHECK(Near(east.forward, 1.0f, 0.0f, 0.0f) && Near(east.right, 0.0f, -1.0f, 0.0f));
+		// The same place described both ways.
+		const auto shot = PlaceCamera({ 180.0f, 100.0f, 90.0f, 90.0f }, {}, 0.7f);
+		const auto path = PlacePathFrame({ 0.0, { 0.0f, -100.0f, 90.0f }, {} }, {}, 0.7f);
+		CHECK(Near(path.position, shot.position.x, shot.position.y, shot.position.z));
+		CHECK(Near(path.forward, shot.forward.x, shot.forward.y, shot.forward.z));
+		CHECK(Near(path.right, shot.right.x, shot.right.y, shot.right.z));
+
+		const auto half = BlendViews(north, east, 0.5f);
+		CHECK(Near(half.forward, 0.7071f, 0.7071f, 0.0f) && Near(half.right, 0.7071f, -0.7071f, 0.0f) && Near(half.up, 0.0f, 0.0f, 1.0f));
+		const auto opposite = PlacePathFrame(behind, {}, 3.1415927f);
+		CHECK(Near(BlendViews(north, opposite, 0.5f).up, 0.0f, 0.0f, 1.0f));  // no in-between, still usable
+	}
+
+	TEST(SequenceDuration)
+	{
+		using namespace transform;
+		const auto parse = [](std::string a_lines) { return ParseTransformSetup("[Henshin]\nClip = a.hkx\n" + a_lines); };
+		CHECK(parse("").setup.henshin.Duration() == 0.0);
+		CHECK(parse("Step = 3, SuitOn\n").setup.henshin.Duration() == 3.0);
+		CHECK(parse("Step = 3, SuitOn\nCamera = 0, cut, 0, 90, 90, 90\nCamera = 4, end\n").setup.henshin.Duration() == 4.0);
+		CHECK(parse("Length = 5\nStep = 3, SuitOn\n").setup.henshin.Duration() == 5.0);
+		CHECK(parse("Length = -1\n").warnings.size() == 1);
+		CHECK(parse("CameraPath = b.json\n").setup.henshin.cameraPath == "b.json");
+		CHECK(!ParseConfig("[Transform]\nInvulnerable = 0\n").config.transformInvulnerable);
+		CHECK(ParseConfig("").config.transformInvulnerable);
+	}
+
+	TEST(TransformCameraConfig)
+	{
+		CHECK(ParseConfig("").config.transformCamera);
+		CHECK(!ParseConfig("[Transform]\nCamera = 0\n").config.transformCamera);
+		CHECK(ParseConfig("[Transform]\nNope = 0\n").warnings.size() == 1);
 	}
 
 	TEST(TransformKeyConfig)

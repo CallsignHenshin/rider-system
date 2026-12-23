@@ -1,5 +1,7 @@
 #pragma once
 
+#include "transform/CameraScript.h"
+
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -43,8 +45,13 @@ namespace rcats::transform
 	{
 		std::string clip;         // .hkx under Data\Meshes; empty = no animation
 		std::vector<Step> steps;  // sorted by time
+		std::vector<CameraKey> camera;  // sorted by time; empty = the game's own camera
+		std::string cameraPath;         // recorded camera file, used instead of the shots above
+		double length{ 0.0 };           // seconds the clip runs; 0 = not given
 
 		[[nodiscard]] bool Empty() const noexcept { return clip.empty() && steps.empty(); }
+		// Until everything in it is over.
+		[[nodiscard]] double Duration() const noexcept;
 	};
 
 	struct TransformSetup

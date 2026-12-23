@@ -3,12 +3,15 @@
 #include "TransformHook.h"
 
 #include "EngineIDs.h"
+#include "InputQueue.h"
 #include "InputSink.h"
+#include "PlayerGuard.h"
 #include "PlayerContext.h"
 #include "SafeID.h"
 
 #include "anim/AnimReplacer.h"
 #include "core/Log.h"
+#include "transform/CameraPath.h"
 #include "transform/TransformScript.h"
 
 namespace rcats::plugin
@@ -19,6 +22,7 @@ namespace rcats::plugin
 
 		// Relative to the game's working directory, like the other INIs.
 		constexpr auto kSetupPath = "Data/F4SE/Plugins/R-CATS_Transform.ini";
+		constexpr std::string_view kCameraPathFolder = "Data/F4SE/Plugins/R-CATS/CameraPaths/";
 
 		using PerformInputProcessing_t = void (*)(RE::BSInputEventReceiver*, const RE::InputEvent*);
 		PerformInputProcessing_t g_original{ nullptr };           // MenuControls
@@ -28,11 +32,19 @@ namespace rcats::plugin
 		KeyList g_keys;
 		std::function<bool()> g_isBlocking;
 		bool g_dataReady{ false };
+		bool g_guardHenshin{ false };  // [Transform] Invulnerable
+
+		using ThirdPersonUpdate_t = void (*)(RE::TESCameraState*, RE::BSTSmartPointer<RE::TESCameraState>&);
+		ThirdPersonUpdate_t g_cameraOriginal{ nullptr };  // ThirdPersonState
 
 		// Guards everything below. Input runs on job threads, tasks on others.
 		std::mutex g_lock;
 		TransformSetup g_setup;
 		Sequencer g_sequencer;
+		CameraTrack g_camera;  // hand-written shots, or
+		PathTrack g_path;      // a recorded path; never both
+		float g_cameraHeading{ 0.0f };      // where the player faced at the start: shots don't turn with them
+		double g_guardLeft{ 0.0 };  // seconds until the player can be hurt again
 		std::unordered_map<std::uint32_t, ChordGate> g_gates;  // one per bound key
 		std::chrono::steady_clock::time_point g_lastFrame;
 		std::atomic<std::uint32_t> g_epoch{ 0 };  // bumped by Reset; tasks queued before it do nothing
@@ -247,6 +259,37 @@ namespace rcats::plugin
 			g_setup = std::move(loaded.setup);
 		}
 
+		// Null if there is none to play: the hand-written shots are used instead, if any.
+		std::shared_ptr<const CameraPath> LoadCameraPath(const std::string& a_name)
+		{
+			if (a_name.empty()) return nullptr;
+			const auto file = std::string(kCameraPathFolder) + a_name;
+			std::ifstream stream{ file, std::ios::binary };
+			if (!stream) {
+				log::Warn("Transform: camera path {} not found", file);
+				return nullptr;
+			}
+			std::stringstream text;
+			text << stream.rdbuf();
+			auto path = ParseCameraPath(text.str());
+			if (!path) {
+				log::Warn("Transform: can't use camera path {}: {}", file, path.error());
+				return nullptr;
+			}
+			log::Info("Transform: camera path {} ({} frames, {:.2f} to {:.2f} s)", a_name, path->frames.size(), path->start, path->end);
+			return std::make_shared<const CameraPath>(std::move(*path));
+		}
+
+		bool CameraActive()  // g_lock held
+		{
+			return g_camera.Active() || g_path.Active();
+		}
+		void CancelCamera()  // g_lock held
+		{
+			g_camera.Cancel();
+			g_path.Cancel();
+		}
+
 		bool GamePaused()
 		{
 			const auto* ui = RE::UI::GetSingleton();
@@ -268,7 +311,10 @@ namespace rcats::plugin
 		// A new press of the button while Block is held: is it ours? g_lock held.
 		bool Claims()
 		{
-			if (!g_dataReady || !g_isBlocking() || GamePaused() || !g_setup.Usable()) return false;
+			if (!g_dataReady || GamePaused()) return false;
+			// Mid-henshin the button is always ours, without Block: that is held back too.
+			if (g_guardLeft > 0.0) return true;
+			if (!g_isBlocking() || !g_setup.Usable()) return false;
 			auto* player = Player();
 			if (!player) return false;
 			const auto* belt = Lookup(*g_setup.belt);
@@ -287,7 +333,12 @@ namespace rcats::plugin
 		// Starts the sequence for what the player is wearing; returns its clip. g_lock held.
 		std::string Begin()
 		{
-			if (g_sequencer.Active()) {
+			if (CameraActive()) {
+				CancelCamera();
+				log::Info("Transform: camera shots skipped");
+				return {};
+			}
+			if (g_sequencer.Active() || g_guardLeft > 0.0) {
 				log::Debug("Transform: already changing");
 				return {};
 			}
@@ -306,24 +357,141 @@ namespace rcats::plugin
 				sequence.steps.size(), enemies);
 			g_lastFrame = std::chrono::steady_clock::now();
 			g_sequencer.Start(sequence);
+			double duration = sequence.Duration();
+			if (g_cameraOriginal) {
+				if (auto path = LoadCameraPath(sequence.cameraPath)) {
+					duration = std::max({ duration, path->duration, path->end });
+					g_path.Start(std::move(path));
+				} else {
+					g_camera.Start(sequence.camera);
+				}
+				g_cameraHeading = player->data.angle.z;
+				g_lastFrame = std::chrono::steady_clock::now();  // reading the file is not play time
+			}
+			if (g_guardHenshin && &sequence != &g_setup.revert) {
+				g_guardLeft = duration;
+				SetPlayerGuard(g_guardLeft > 0.0);
+			}
 			return sequence.clip;
 		}
 
 		void OnFrame()
 		{
 			const std::scoped_lock lock{ g_lock };
-			if (!g_sequencer.Active()) return;
+			if (!g_sequencer.Active() && !CameraActive() && g_guardLeft <= 0.0) return;
 			const auto now = std::chrono::steady_clock::now();
 			const std::chrono::duration<double> passed = now - std::exchange(g_lastFrame, now);
 			if (GamePaused()) return;
 			// A long gap is a hitch or a load, during which the animation didn't move either.
-			g_sequencer.Advance(std::min(passed.count(), 0.1), [](const Step& a_step) {
+			const double step = std::min(passed.count(), 0.1);
+			g_camera.Advance(step);
+			g_path.Advance(step);
+			if (g_guardLeft > 0.0 && (g_guardLeft -= step) <= 0.0) SetPlayerGuard(false);
+			g_sequencer.Advance(step, [](const Step& a_step) {
 				if (const auto tasks = F4SE::GetTaskInterface()) {
 					tasks->AddTask([step = a_step, suit = g_setup.suit, epoch = g_epoch.load()]() {
 						if (epoch == g_epoch) RunStep(step, suit);
 					});
 				}
 			});
+		}
+
+		// How far from a_view's target towards its camera the way is clear, 0-1.
+		float ClearFraction(RE::PlayerCharacter& a_player, const CameraView& a_view)
+		{
+			auto* cell = a_player.parentCell;
+			if (!cell) return 1.0f;
+			// Line of sight, in the player's own collision group so their body doesn't count: how the
+			// game sets up its rays from the player (AE 1.11.240, callers of TESObjectCELL::Pick).
+			std::uint32_t filter = 0;
+			using GetFilter_t = std::uint32_t* (*)(const RE::Actor*, std::uint32_t*);
+			reinterpret_cast<GetFilter_t>(*TryAddress(ids::Actor_GetCollisionFilter))(&a_player, &filter);
+			filter = (filter & 0xFFFF0000) | static_cast<std::uint32_t>(RE::COL_LAYER::kLOS);
+
+			RE::bhkPickData pick;
+			pick.SetStartEnd({ a_view.target.x, a_view.target.y, a_view.target.z }, { a_view.position.x, a_view.position.y, a_view.position.z });
+			std::memcpy(&pick.castQuery.m_filterData.m_collisionFilterInfo, &filter, sizeof(filter));
+			(void)cell->Pick(pick);
+			return pick.HasHit() ? pick.GetHitFraction() : 1.0f;
+		}
+
+		void ThirdPersonUpdate(RE::TESCameraState* a_this, RE::BSTSmartPointer<RE::TESCameraState>& a_next)
+		{
+			g_cameraOriginal(a_this, a_next);
+
+			auto* player = Player();
+			auto* root = a_this->camera ? a_this->camera->cameraRoot.get() : nullptr;
+			if (!player || !root) return;
+			const auto& at = player->data.location;
+			const Vec3 feet{ at.x, at.y, at.z };
+			CameraView view;
+			float weight = 1.0f;  // below 1: on the way back to the game's camera
+			{
+				const std::scoped_lock lock{ g_lock };
+				if (!CameraActive()) return;
+				// A fight never stops the shots. Being knocked out of the henshin does, which can only
+				// happen without the guard.
+				const bool interrupted = player->knockState != 0 || player->staggered || player->inSyncAnim;
+				if (player->lifeState != 0 || (interrupted && !PlayerGuarded())) {
+					CancelCamera();
+					log::Info("Transform: camera shots stopped (player hit or down)");
+					return;
+				}
+				if (const auto shot = g_path.Current()) {
+					view = PlacePathFrame(shot->frame, feet, g_cameraHeading);
+					weight = shot->weight;
+				} else if (const auto pose = g_camera.Current()) {
+					view = PlaceCamera(*pose, feet, g_cameraHeading);
+				} else {
+					return;
+				}
+			}
+			const auto position = KeepClear(view, ClearFraction(*player, view));
+			if (!position) return;  // no room: the game's own view for this frame
+			view.position = *position;
+
+			// As ThirdPersonState::Update ends: write the root's local transform (it has world values),
+			// then update the node. The rows are the camera's right, forward and up in the world.
+			auto& local = root->local;
+			if (weight < 1.0f) {
+				const auto row = [&](std::size_t a_index) {
+					const auto& r = local.rotate[a_index];
+					return Vec3{ r.x, r.y, r.z };
+				};
+				const auto& t = local.translate;
+				view = BlendViews({ { t.x, t.y, t.z }, view.target, row(0), row(1), row(2) }, view, weight);
+			}
+			local.rotate[0] = { view.right.x, view.right.y, view.right.z, 0.0f };
+			local.rotate[1] = { view.forward.x, view.forward.y, view.forward.z, 0.0f };
+			local.rotate[2] = { view.up.x, view.up.y, view.up.z, 0.0f };
+			local.translate = { view.position.x, view.position.y, view.position.z };
+			RE::NiUpdateData update;
+			using Update_t = void (*)(RE::NiAVObject*, RE::NiUpdateData*);
+			reinterpret_cast<Update_t>(*TryAddress(ids::NiAVObject_Update))(root, &update);
+		}
+
+		void InstallCamera()
+		{
+			const std::pair<std::string_view, const REL::ID&> needed[]{
+				{ "ThirdPersonState vtable", RE::VTABLE::ThirdPersonState[0] },
+				{ "NiAVObject::Update", ids::NiAVObject_Update },
+				{ "GetCollisionFilter", ids::Actor_GetCollisionFilter },
+				{ "Pick", ids::TESObjectCELL_Pick },
+				{ "bhkPickData", ids::bhkPickData_ctor },
+				{ "SetStartEnd", ids::bhkPickData_SetStartEnd },
+				{ "HasHit", ids::bhkPickData_HasHit },
+				{ "GetHitFraction", ids::bhkPickData_GetHitFraction },
+			};
+			for (const auto& [name, id] : needed) {
+				if (!TryAddress(id)) {
+					log::Warn("Transform: {} (ID {}) not found on this runtime; no camera shots", name, id.id());
+					return;
+				}
+			}
+			const auto& id = RE::VTABLE::ThirdPersonState[0];
+			REL::Relocation<std::uintptr_t> vtbl{ *TryAddress(id) };
+			g_cameraOriginal = reinterpret_cast<ThirdPersonUpdate_t>(vtbl.write_vfunc(0x0B, &ThirdPersonUpdate));
+			log::Info("Transform: hooked ThirdPersonState::Update (vtable ID {})", id.id());
 		}
 
 		// True if the game must not see this event.
@@ -350,29 +518,7 @@ namespace rcats::plugin
 
 		void ProcessWithoutOurs(PerformInputProcessing_t a_original, RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_head)
 		{
-			// Take our events out of this frame's list for this receiver's turn, then put them back:
-			// other receivers (the player's controls, our own Input layer) still get them.
-			auto* head = const_cast<RE::InputEvent*>(a_head);
-			std::vector<std::pair<RE::InputEvent*, RE::InputEvent*>> changed;  // event, its real next
-			RE::InputEvent* previous = nullptr;
-			for (auto* event = head; event;) {
-				auto* next = event->next;
-				if (OnEvent(*event)) {
-					if (previous) {
-						changed.emplace_back(previous, previous->next);
-						previous->next = next;
-					} else {
-						head = next;
-					}
-				} else {
-					previous = event;
-				}
-				event = next;
-			}
-			a_original(a_this, head);
-			for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
-				it->first->next = it->second;
-			}
+			WithoutEvents(a_head, &OnEvent, [&](const RE::InputEvent* a_events) { a_original(a_this, a_events); });
 		}
 
 		void MenuControlsPerformInputProcessing(RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_head)
@@ -383,7 +529,10 @@ namespace rcats::plugin
 
 		void FavoritesPerformInputProcessing(RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_head)
 		{
-			ProcessWithoutOurs(g_favoritesOriginal, a_this, a_head);
+			// Quick slots would swap weapons in the middle of a henshin.
+			WithoutEvents(a_head, &GuardHidesFromFavorites, [&](const RE::InputEvent* a_events) {
+				ProcessWithoutOurs(g_favoritesOriginal, a_this, a_events);
+			});
 		}
 
 		// CommonLibF4's wrappers end the game if an ID is missing, so check every one they use.
@@ -420,10 +569,10 @@ namespace rcats::plugin
 		}
 	}
 
-	bool InstallTransform(EventBus& a_bus, const InputConfig& a_input, std::function<bool()> a_isBlocking)
+	bool InstallTransform(EventBus& a_bus, const Config& a_config, std::function<bool()> a_isBlocking)
 	{
 		if (g_original) return true;
-		if (a_input.transform.empty()) {
+		if (a_config.input.transform.empty()) {
 			log::Info("Transform: no button bound ([Input] Transform); off");
 			return false;
 		}
@@ -439,7 +588,7 @@ namespace rcats::plugin
 			return false;
 		}
 		g_bus = &a_bus;
-		g_keys = a_input.transform;
+		g_keys = a_config.input.transform;
 		g_isBlocking = std::move(a_isBlocking);
 		REL::Relocation<std::uintptr_t> vtbl{ *vtable };
 		g_original = reinterpret_cast<PerformInputProcessing_t>(vtbl.write_vfunc(0, &MenuControlsPerformInputProcessing));
@@ -454,6 +603,12 @@ namespace rcats::plugin
 		} else {
 			log::Warn("Transform: FavoritesManager vtable (ID {}) not found; the button will also open favorites", favoritesID.id());
 		}
+
+		g_guardHenshin = a_config.transformInvulnerable;
+		if (g_guardHenshin) InstallPlayerGuard();
+		else log::Info("Transform: henshin can be interrupted ([Transform] Invulnerable = 0)");
+		if (a_config.transformCamera) InstallCamera();
+		else log::Info("Transform: camera shots off ([Transform] Camera = 0)");
 		return true;
 	}
 
@@ -476,6 +631,9 @@ namespace rcats::plugin
 		++g_epoch;
 		const std::scoped_lock lock{ g_lock };
 		g_sequencer.Cancel();
+		CancelCamera();
+		g_guardLeft = 0.0;
+		SetPlayerGuard(false);
 		g_outfit.clear();
 	}
 }

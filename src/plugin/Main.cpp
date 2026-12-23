@@ -172,7 +172,7 @@ namespace
 			rcats::log::Warn("Transform: needs the Input and AnimReplacer layers; off");
 			return false;
 		}
-		return rcats::plugin::InstallTransform(g_bus, g_config.input, []() { return g_input->IsBlocking(); });
+		return rcats::plugin::InstallTransform(g_bus, g_config, []() { return g_input->IsBlocking(); });
 	}
 
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
@@ -234,7 +234,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 	auto loaded = rcats::LoadConfig(kConfigPath);
 	g_config = std::move(loaded.config);
 
-	F4SE::Init(a_f4se, { .logLevel = ToRexLevel(g_config.logLevel), .trampoline = true, .trampolineSize = 128 });
+	F4SE::Init(a_f4se, { .logLevel = ToRexLevel(g_config.logLevel), .trampoline = true, .trampolineSize = 256 });
 
 	rcats::log::SetSink(&ForwardToRex);
 	rcats::log::SetLevel(g_config.logLevel);

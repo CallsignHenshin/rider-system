@@ -1,6 +1,8 @@
 #include "PCH.h"
 
 #include "InputSink.h"
+#include "InputQueue.h"
+#include "PlayerGuard.h"
 #include "SafeID.h"
 
 #include "core/Keys.h"
@@ -40,10 +42,12 @@ namespace rcats::plugin
 
 		void PlayerControlsPerformInputProcessing(RE::BSInputEventReceiver* a_this, const RE::InputEvent* a_head)
 		{
-			if (g_sink) {
-				g_sink->ObserveQueue(a_head);
-			}
-			g_originalPlayerControls(a_this, a_head);
+			WithoutEvents(a_head, &GuardHidesFromControls, [&](const RE::InputEvent* a_events) {
+				if (g_sink) {
+					g_sink->ObserveQueue(a_events);
+				}
+				g_originalPlayerControls(a_this, a_events);
+			});
 		}
 	}
 

@@ -89,6 +89,8 @@ namespace rcats
 		}() };
 		InputConfig input{};
 		AnimConfig anim{};
+		bool transformInvulnerable{ true };  // no damage, stagger or knockdown during a henshin (hit hooks)
+		bool transformCamera{ true };  // camera shots during a transformation (ThirdPersonState hook)
 
 		[[nodiscard]] bool IsEnabled(LayerId a_id) const noexcept { return layers[static_cast<std::size_t>(a_id)]; }
 	};

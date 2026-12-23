@@ -86,6 +86,31 @@ namespace rcats::plugin::ids
 	inline constexpr REL::ID ProcessLists_Singleton{ 1569706, 2688869, 4796160 };
 	inline constexpr REL::ID ProcessLists_AreHostileActorsNear{ 1053584, 2234105, 2234105 };
 
+	// Camera shots; compared by disassembly on OG and AE (2026-12-22).
+	inline constexpr REL::ID NiAVObject_Update{ 121052, 2270101, 2270101 };
+	inline constexpr REL::ID Actor_GetCollisionFilter{ 1474995, 2229991, 2229991 };
+	inline constexpr REL::ID TESObjectCELL_Pick{ 434717, 2200263, 2200263 };
+	inline constexpr REL::ID bhkPickData_ctor{ 526783, 2230668, 2230668 };
+	inline constexpr REL::ID bhkPickData_SetStartEnd{ 747470, 2236622, 2236622 };
+	inline constexpr REL::ID bhkPickData_HasHit{ 1181584, 2277770, 2277770 };
+	inline constexpr REL::ID bhkPickData_GetHitFraction{ 476687, 2277771, 2277771 };
+
+	// Player guard; compared by disassembly on OG and AE (2026-12-22). DoHitMe runs from the task
+	// queue for every hit; every stagger and every knockdown (explosions, PushActorAway) goes
+	// through the other two, which CommonLibF4 doesn't name.
+	inline constexpr REL::ID Actor_DoHitMe{ 881215, 2231148, 2231148 };
+	inline constexpr REL::ID Actor_Stagger{ 1140790, 2230135, 2230135 };
+	inline constexpr REL::ID AIProcess_Knock{ 533106, 2232384, 2232384 };
+	inline constexpr REL::ID PlayerCharacter_IsGodMode{ 1032309, 2232986, 2232986 };
+	inline constexpr REL::ID PlayerCharacter_SetGodMode{ 593915, 2232985, 2232985 };
+	// mov rax,rsp / mov [rax+10h],rdx / push rbp
+	inline constexpr std::string_view kDoHitMePrologue = "48 8B C4 48 89 50 10 55";
+	// mov [rsp+18h or 20h],rbx / push rbp, rsi or rdi, r14 or r15 / sub rsp
+	inline constexpr std::string_view kStaggerPrologueOG = "48 89 5C 24 18 55 56 41 56 48 81 EC A0 00 00 00";
+	inline constexpr std::string_view kStaggerPrologueAE = "48 89 5C 24 20 55 57 41 57 48 81 EC B0 00 00 00";
+	// sub rsp,38h / cmp qword [rcx+8],0 / je
+	inline constexpr std::string_view kKnockPrologue = "48 83 EC 38 48 83 79 08 00 74 29";
+
 	// First bytes of SetupSpecialIdle, identical on OG and AE:
 	//   mov [rsp+10h],rbx / mov [rsp+18h],r8d / push rbp,rsi,rdi,r12-r15 / lea rbp,[rsp-17h]
 	//   sub rsp,0B0h / cmp qword [rcx+10h],0 / mov r15,r9 / mov r14,rdx
