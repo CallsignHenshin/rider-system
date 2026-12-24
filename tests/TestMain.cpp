@@ -10,6 +10,9 @@
 #include "core/Keys.h"
 #include "core/LayerRegistry.h"
 #include "core/Log.h"
+#include "effects/CameraShake.h"
+#include "effects/ClipEvents.h"
+#include "effects/EffectsLayer.h"
 #include "input/InputLayer.h"
 #include "input/PressFilter.h"
 #include "transform/CameraPath.h"
@@ -17,6 +20,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -949,6 +953,215 @@ Clip = guard.hkx
 		CHECK(!anim::ParseAnimRules("[S]\nSlot = LightAttack\nHit = a.hkx, 1, 2\n", "t.ini").warnings.empty());
 	}
 
+	// The smallest file ReadClipEvents takes, laid out as the game's are.
+	std::string MakeClip(const std::vector<std::pair<float, std::string>>& a_events)
+	{
+		constexpr std::size_t kNames = 0x110, kData = 0x140;
+		std::string file(kData + 0x100 + a_events.size() * 0x40, '\0');
+		const auto put = [&](std::size_t a_at, auto a_value) { std::memcpy(file.data() + a_at, &a_value, sizeof(a_value)); };
+		const auto text = [&](std::size_t a_at, std::string_view a_text) { std::memcpy(file.data() + a_at, a_text.data(), a_text.size()); };
+		put(0, 0x57E0E057u);
+		put(4, 0x10C0C010u);
+		put(0x10, std::uint8_t{ 8 });
+		put(0x14, std::int32_t{ 3 });
+		put(0x3E, std::int16_t{ 0x10 });
+		text(kNames + 5, "hkaSplineCompressedAnimation");
+
+		// Animation at 0, its one track at 0x40, annotations at 0x60, texts after them.
+		std::vector<std::pair<std::uint32_t, std::uint32_t>> fixups{ { 0x28, 0x40 }, { 0x48, 0x60 } };
+		put(kData + 0x30, std::int32_t{ 1 });
+		put(kData + 0x50, static_cast<std::int32_t>(a_events.size()));
+		const auto texts = 0x60 + a_events.size() * 0x10;
+		for (std::size_t i = 0; i < a_events.size(); ++i) {
+			put(kData + 0x60 + i * 0x10, a_events[i].first);
+			text(kData + texts + i * 0x20, a_events[i].second);
+			fixups.push_back({ static_cast<std::uint32_t>(0x68 + i * 0x10), static_cast<std::uint32_t>(texts + i * 0x20) });
+		}
+		const auto local = static_cast<std::uint32_t>(texts + a_events.size() * 0x20);
+		for (std::size_t i = 0; i < fixups.size(); ++i) put(kData + local + i * 8, fixups[i]);
+		const auto global = static_cast<std::uint32_t>(local + fixups.size() * 8);
+		put(kData + global, std::array<std::int32_t, 3>{ 0, 0, 5 });
+		const char* names[]{ "__classnames__", "__types__", "__data__" };
+		for (std::size_t i = 0; i < 3; ++i) text(0x50 + i * 0x40, names[i]);
+		put(0x50 + 0x14, static_cast<std::uint32_t>(kNames));
+		put(0x50 + 0x80 + 0x14, std::array<std::uint32_t, 5>{ static_cast<std::uint32_t>(kData), local, global, global, global + 12 });
+		return file;
+	}
+
+	TEST(ClipEventsRead)
+	{
+		const auto file = MakeClip({ { 0.5f, "SoundPlay.Whoosh" }, { 0.1f, "Flash" } });
+		const auto events = effects::ReadClipEvents(file);
+		CHECK(events && events->size() == 2);
+		if (events && events->size() == 2) {
+			CHECK((*events)[0].name == "Flash" && (*events)[1].name == "SoundPlay.Whoosh");
+			CHECK(std::abs((*events)[1].time - 0.5) < 1e-6);
+		}
+		const auto none = effects::ReadClipEvents(MakeClip({}));
+		CHECK(none && none->empty());
+		CHECK(!effects::ReadClipEvents("") && !effects::ReadClipEvents("not a clip at all, but long enough to have a header in it, perhaps"));
+		// Cut short or damaged anywhere: no crash, no endless loop.
+		for (std::size_t size = 0; size < file.size(); ++size) (void)effects::ReadClipEvents(std::string_view(file).substr(0, size));
+		for (std::size_t at = 0; at < file.size(); ++at) {
+			auto broken = file;
+			broken[at] = '\x7F';
+			(void)effects::ReadClipEvents(broken);
+		}
+		CHECK(true);
+	}
+
+	TEST(EffectRulesParse)
+	{
+		const auto r = effects::ParseEffectRules("[Sounds]\nEvent = SoundPlay.*\nDo = Sound, Sound\\x\\*.wav\n"
+												 "[Shake]\nEvent = Shake|1|*\nEvent = Shake|2|*\nDo = Shake, *, 0.2\n"
+												 "[Flash]\nEvent = Flash ; comment\nDo = Mesh, fx\\a.nif, 2\nDo = Shader, Fallout4.esm:0x6F122\nAgain = 1.5\n");
+		CHECK(r.warnings.empty() && r.rules.size() == 3 && r.rules[2].again == 1.5);
+		const auto sound = effects::Apply(r.rules[0], "soundplay.Whoosh");
+		CHECK(sound && sound->size() == 1 && (*sound)[0].file == "Sound\\x\\Whoosh.wav");
+		const auto shake = effects::Apply(r.rules[1], "Shake|2|0.4");
+		CHECK(shake && shake->size() == 1 && std::abs((*shake)[0].strength - 0.4f) < 1e-6f);
+		CHECK(effects::Apply(r.rules[1], "Shake|1|loud")->empty());  // ours, but unreadable
+		CHECK(!effects::Apply(r.rules[1], "Shake|3|0.4"));
+		CHECK(effects::Apply(r.rules[2], "FLASH")->size() == 2 && !effects::Apply(r.rules[2], "Flash2"));
+
+		// Fixed times, one clip only.
+		const auto at = effects::ParseEffectRules("[A]\nClip = X\\Punch.hkx\nAt = 0.5, 2\nDo = Body, red, 2\n[Body Red]\nColor = ff8001\nEdge = 000000\n"
+												  "Scroll = 0.5, -1\nTile = 2\nBrightness = 6\nBlend = Glow\n");
+		CHECK(at.warnings.empty() && at.rules.size() == 1 && at.rules[0].at.size() == 2 && at.looks.size() == 1);
+		CHECK(effects::AppliesTo(at.rules[0], "a/x/punch.HKX") && !effects::AppliesTo(at.rules[0], "a\\bigx\\Punch.hkx") && !effects::AppliesTo(at.rules[0], "Punch.hkx"));
+		CHECK(effects::AppliesTo({}, "anything"));
+		const auto& look = at.looks[0];
+		CHECK(look.name == "Red" && look.color.r == 255 && look.color.g == 128 && look.color.b == 1 && look.glow && look.edgeOpacity == 1.0f);
+		CHECK(look.scrollU == 0.5f && look.scrollV == -1.0f && look.tileU == 2.0f && look.tileV == 2.0f && look.brightness == 6.0f);
+		CHECK(effects::ParseEffectRules("[A]\nEvent = a\nDo = Body, none\n").warnings.size() == 1);
+		for (const auto* bad : { "Color = red", "Color = FF00", "Scroll = 1, x", "Tile = 1, 2, 3", "Brightness = -1", "Blend = Maybe", "Shine = 1" }) {
+			CHECK(effects::ParseEffectRules(std::string("[Body B]\n") + bad).warnings.size() == 1);
+		}
+
+		// The same marker can do one thing early in a clip and another late.
+		const auto timed = effects::ParseEffectRules("[Late]\nEvent = a\nDo = Sound, late\nFrom = 9.5\n[Early]\nEvent = a\nDo = Sound, early\nUntil = 2\n");
+		CHECK(timed.warnings.empty() && timed.rules.size() == 2);
+		CHECK(!effects::Apply(timed.rules[0], "a", 9.4) && effects::Apply(timed.rules[0], "a", 9.5));
+		CHECK(effects::Apply(timed.rules[1], "a", 1.9) && !effects::Apply(timed.rules[1], "a", 2.0));
+
+		for (const auto* bad : { "At = 1\nDo = Sound, x", "Clip = a\nAt = -1\nDo = Sound, x", "Event = a\nDo = Sound, x\nFrom = 3\nUntil = 3", "Do = Sound, a.wav", "Event = a", "Event = a*b*\nDo = Sound, a.wav", "Event = a\nDo = Dance, x",
+				 "Event = a\nDo = Shake, -1", "Event = a\nDo = Mesh, a.nif, -1", "Event = a\nDo = Art, nothing" }) {
+			const auto result = effects::ParseEffectRules(std::string("[S]\n") + bad);
+			CHECK(result.rules.empty() && !result.warnings.empty());
+		}
+	}
+
+	TEST(EffectsAtFixedTimes)
+	{
+		EventBus bus;
+		std::vector<std::string> ran;
+		double now = 1.0;
+		effects::EffectsLayer layer(
+			effects::ParseEffectRules("[S]\nEvent = M\nDo = Sound, marker\n[A]\nClip = b.hkx\nAt = 0.1, 0.5\nDo = Sound, at\n[O]\nClip = other.hkx\nEvent = M\nAt = 0.2\nDo = Sound, never\n").rules, bus,
+			{ [&](std::string_view a_clip) -> std::optional<std::vector<effects::ClipEvent>> {
+				 if (a_clip == "x\\b.hkx") return std::vector<effects::ClipEvent>{ { 0.3, "M" } };
+				 return std::nullopt;  // packed: no markers to read
+			 },
+				[&](const effects::Action& a_action) { ran.push_back(a_action.file); }, []() { return false; }, []() { return false; } });
+		const auto play = [&](std::string_view a_clip) {
+			bus.Publish(anim::ReplacementStarted{ Slot::kIdle, a_clip, now });
+			for (int i = 0; i < 100; ++i) bus.Publish(input::FrameEvent{ now += 0.01 });
+			return std::exchange(ran, {});
+		};
+		using Ran = std::vector<std::string>;
+		CHECK((play("x\\b.hkx") == Ran{ "at", "marker", "at" }));  // in order of time
+		CHECK((play("packed\\b.hkx") == Ran{ "at", "at" }));
+		CHECK(play("x\\c.hkx").empty());
+	}
+	TEST(EffectsPlayOnTime)
+	{
+		EventBus bus;
+		std::vector<std::string> ran;
+		bool paused = false;
+		bool interrupted = false;
+		int loads = 0;
+		double now = 1.0;
+		effects::EffectsLayer layer(
+			effects::ParseEffectRules("[S]\nEvent = S.*\nDo = Sound, *\nDo = Sound, *2\n[M]\nEvent = Smoke\nDo = Mesh, smoke\nAgain = 1\n").rules, bus,
+			{ [&](std::string_view a_clip) -> std::optional<std::vector<effects::ClipEvent>> {
+				 ++loads;
+				 if (a_clip != "a") return std::nullopt;
+				 return std::vector<effects::ClipEvent>{ { 0.0, "S.x" }, { 0.2, "Smoke" }, { 0.4, "Unknown" }, { 0.5, "Smoke" }, { 1.3, "Smoke" }, { 1.5, "S.y" } };
+			 },
+				[&](const effects::Action& a_action) { ran.push_back(a_action.file); }, [&]() { return paused; }, [&]() { return interrupted; } });
+		const auto wait = [&](double a_seconds) {
+			for (int frames = static_cast<int>(a_seconds * 100.0 + 0.5); frames > 0; --frames) bus.Publish(input::FrameEvent{ now += 0.01 });
+		};
+		const auto start = [&](std::string_view a_clip, Slot a_slot = Slot::kLightAttack) { bus.Publish(anim::ReplacementStarted{ a_slot, a_clip, now }); };
+		using Ran = std::vector<std::string>;
+		const auto got = [&](const Ran& a_wanted) { return std::exchange(ran, {}) == a_wanted; };
+
+		wait(0.1);
+		start("a");
+		CHECK(got({}));
+		wait(0.1);
+		CHECK(got({ "x", "x2" }));  // every action of the marker
+		wait(0.15);
+		CHECK(got({ "smoke" }));
+		paused = true;
+		wait(5.0);
+		paused = false;
+		wait(0.5);
+		CHECK(got({}));  // the clip stood still, and the second smoke came too soon
+		wait(1.0);
+		CHECK(got({ "smoke", "y", "y2" }));
+
+		start("a");  // cut off by the next clip, which has none
+		wait(0.05);
+		start("b");
+		wait(2.0);
+		CHECK(got({ "x", "x2" }));
+		start("a");
+		wait(0.05);
+		interrupted = true;
+		wait(0.05);
+		interrupted = false;
+		wait(2.0);
+		CHECK(got({ "x", "x2" }) && loads == 2);  // and files are read once
+
+		// The press that started the clip doesn't cancel it; a later vanilla power attack does.
+		start("a", Slot::kPowerAttack);
+		bus.Publish(ActionEvent{ Action::kPowerAttack, Direction::kNeutral, now });
+		wait(0.3);
+		CHECK(got({ "x", "x2", "smoke" }));
+		bus.Publish(ActionEvent{ Action::kPowerAttack, Direction::kNeutral, now });
+		wait(2.0);
+		CHECK(got({}));
+		// Letting go of block ends a block clip only.
+		start("a");
+		bus.Publish(input::BlockEvent{ false, Direction::kNeutral, now });
+		wait(0.05);
+		CHECK(got({ "x", "x2" }));
+		start("a", Slot::kBlock);
+		bus.Publish(input::BlockEvent{ false, Direction::kNeutral, now });
+		wait(2.0);
+		CHECK(got({}));
+	}
+
+	TEST(CameraShakeDies)
+	{
+		effects::CameraShake shake;
+		CHECK(!shake.Active() && shake.Current().right == 0.0f);
+		shake.Add(0.4f, 0.3f);
+		shake.Add(0.1f, 5.0f);  // weaker: ignored
+		float early = 0.0f, late = 0.0f;
+		for (int i = 0; i < 30; ++i) {
+			shake.Advance(0.0095);
+			const auto o = shake.Current();
+			const float size = std::max(std::abs(o.right), std::abs(o.up));
+			CHECK(size <= 4.0f);
+			(i < 15 ? early : late) = std::max(i < 15 ? early : late, size);
+		}
+		CHECK(early > 1.0f && late < early);
+		shake.Advance(0.05);
+		CHECK(!shake.Active() && shake.Current().up == 0.0f);
+	}
+
 	TEST(AttackGateSwallowsReplacedAttack)
 	{
 		GateFixture f;
@@ -1074,6 +1287,14 @@ Clip = guard.hkx
 		CHECK(anim::UseSecondState(true, true));     // hit 2 over hit 1
 		CHECK(!anim::UseSecondState(true, false));   // the last clip is over
 		CHECK(anim::UseSecondState(true, std::nullopt));  // can't tell: the free one is always safe
+	}
+
+	TEST(DiagnosticsConfig)
+	{
+		CHECK(ParseConfig("").config.crashTrace && ParseConfig("").config.effectsShake);
+		const auto off = ParseConfig("[General]\nCrashTrace = 0\n[Effects]\nCameraShake = 0\n");
+		CHECK(off.warnings.empty() && !off.config.crashTrace && !off.config.effectsShake);
+		CHECK(ParseConfig("[General]\nCrashTrace = maybe\n").warnings.size() == 1);
 	}
 
 	TEST(TransformBeltOverSuit)

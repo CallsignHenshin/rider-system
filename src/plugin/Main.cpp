@@ -1,7 +1,9 @@
 #include "PCH.h"
 
 #include "AttackHook.h"
+#include "CrashTrace.h"
 #include "DynamicIdleBackend.h"
+#include "EffectsHook.h"
 #include "EngineProbe.h"
 #include "InputSink.h"
 #include "PlayerContext.h"
@@ -214,6 +216,15 @@ namespace
 		return rcats::plugin::InstallTransform(g_bus, g_config, []() { return g_input->IsBlocking(); });
 	}
 
+	bool InstallEffects()
+	{
+		if (!g_input || !g_idleBackend) {
+			rcats::log::Warn("Effects: needs the Input layer, and AnimReplacer with Backend = idle; off");
+			return false;
+		}
+		return rcats::plugin::InstallEffects(g_bus, g_config);
+	}
+
 	void OnMessage(F4SE::MessagingInterface::Message* a_msg)
 	{
 		if (!a_msg) {
@@ -252,6 +263,7 @@ namespace
 				g_combo->SetCombos(LoadCombos());  // so windows can be tuned without a restart
 			}
 			rcats::plugin::ResetTransform();
+			rcats::plugin::ResetEffects();
 			break;
 		default:
 			break;
@@ -280,6 +292,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 
 	rcats::log::SetSink(&ForwardToRex);
 	rcats::log::SetLevel(g_config.logLevel);
+	if (g_config.crashTrace) rcats::plugin::InstallCrashTrace();
 
 	rcats::log::Info("{} v{} loading on Fallout 4 {} ({}), F4SE {}",
 		F4SE::GetPluginName(), F4SE::GetPluginVersion().string(),
@@ -293,6 +306,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 	g_layers.Register(rcats::LayerId::kAnimReplacer, &InstallAnimReplacer);
 	g_layers.Register(rcats::LayerId::kCombo, &InstallCombo);
 	g_layers.Register(rcats::LayerId::kTransform, &InstallTransform);
+	g_layers.Register(rcats::LayerId::kEffects, &InstallEffects);
 	g_layers.InstallAll(g_config);
 
 	const auto messaging = F4SE::GetMessagingInterface();

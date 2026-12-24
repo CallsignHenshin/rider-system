@@ -4,7 +4,7 @@
 
 // Engine calls that more than one layer uses to look things up and make them seen or heard.
 // CommonLibF4's wrappers end the game if an ID is missing, so each user checks the ones it needs
-// first (see EngineReady in TransformHook).
+// first (see EngineReady in TransformHook and EffectsHook).
 namespace rcats::plugin
 {
 	[[nodiscard]] RE::PlayerCharacter* Player() noexcept;

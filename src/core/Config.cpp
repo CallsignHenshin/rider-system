@@ -22,7 +22,7 @@ namespace rcats
 
 		constexpr std::array<std::string_view, kLayerCount> kLayerNames{
 			"Input", "AnimReplacer", "Combo", "HitDetect", "Impact",
-			"Movement", "Parkour", "Skills", "Transform"
+			"Movement", "Parkour", "Skills", "Transform", "Effects"
 		};
 
 		std::optional<KeyList> ParseKeyList(std::string_view a_text)
@@ -100,6 +100,11 @@ namespace rcats
 						else BadValue(a_key, a_value);
 						return;
 					}
+					if (EqualsIgnoreCase(a_key, "CrashTrace")) {
+						if (const auto on = ParseBool(a_value)) cfg.crashTrace = *on;
+						else BadValue(a_key, a_value);
+						return;
+					}
 				} else if (EqualsIgnoreCase(_section, "Layers")) {
 					if (const auto id = ParseLayerId(a_key)) {
 						if (const auto on = ParseBool(a_value)) cfg.layers[static_cast<std::size_t>(*id)] = *on;
@@ -130,6 +135,12 @@ namespace rcats
 					}
 					if (EqualsIgnoreCase(a_key, "Camera")) {
 						if (const auto on = ParseBool(a_value)) cfg.transformCamera = *on;
+						else BadValue(a_key, a_value);
+						return;
+					}
+				} else if (EqualsIgnoreCase(_section, "Effects")) {
+					if (EqualsIgnoreCase(a_key, "CameraShake")) {
+						if (const auto on = ParseBool(a_value)) cfg.effectsShake = *on;
 						else BadValue(a_key, a_value);
 						return;
 					}
