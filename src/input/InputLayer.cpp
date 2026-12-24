@@ -58,6 +58,7 @@ namespace rcats::input
 			_attackHeld = false;
 			_powerFiredThisHold = false;
 			log::Debug("Input: attack hold expired (no release seen)");
+			_bus.Publish(AttackButtonEvent{ false, CurrentDirection(a_now), a_now });
 		}
 		// Unlike an attack, a block is a state: a lost release must still end it, or the
 		// player would stay "blocking" forever.
@@ -115,6 +116,7 @@ namespace rcats::input
 					_attackHeld = true;
 					_powerFiredThisHold = false;
 					_attackPressedAt = a_now;
+					_bus.Publish(AttackButtonEvent{ true, CurrentDirection(a_now), a_now });
 				}
 				CheckPowerHold(a_now);
 			} else if (_attackHeld) {
@@ -129,6 +131,7 @@ namespace rcats::input
 				if (!_powerFiredThisHold && !vanillaPower) {
 					Emit(Action::kLightAttack, a_now);
 				}
+				_bus.Publish(AttackButtonEvent{ false, CurrentDirection(a_now), a_now });
 			}
 		}
 	}
@@ -187,6 +190,7 @@ namespace rcats::input
 		// click's lost release (seen in-game 2026-12-04, Mouse1 at the main menu) would then
 		// turn into a bogus power attack 300 ms later, before the 500 ms stale check drops it.
 		ExpireStaleHolds(a_now);
+		_bus.Publish(FrameEvent{ a_now });
 	}
 
 	void InputLayer::CheckPowerHold(double a_now)

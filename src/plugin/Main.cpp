@@ -10,6 +10,7 @@
 
 #include "anim/AnimPlayer.h"
 #include "anim/AnimReplacer.h"
+#include "combo/ComboLayer.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
 #include "core/LayerRegistry.h"
@@ -25,6 +26,7 @@ namespace
 	// Relative to the game's working directory; MO2's VFS maps our mod folder over Data/.
 	constexpr auto kConfigPath = "Data/F4SE/Plugins/R-CATS.ini";
 	constexpr auto kAnimRulesPath = "Data/F4SE/Plugins/R-CATS_Anims.ini";
+	constexpr auto kCombosPath = "Data/F4SE/Plugins/R-CATS_Combos.ini";
 
 	rcats::Config g_config;
 	rcats::EventBus g_bus;
@@ -33,6 +35,7 @@ namespace
 	std::unique_ptr<rcats::anim::AnimReplacer> g_anim;
 	std::unique_ptr<rcats::anim::AnimPlayer> g_animPlayer;
 	std::unique_ptr<rcats::anim::AttackGate> g_attackGate;
+	std::unique_ptr<rcats::combo::ComboLayer> g_combo;
 	rcats::plugin::AnimEngineSupport g_animSupport;
 	rcats::plugin::DynamicIdleBackend* g_idleBackend{ nullptr };  // owned by g_animPlayer
 
@@ -99,6 +102,16 @@ namespace
 		return true;
 	}
 
+	rcats::anim::AnimContext PlayerSituation()
+	{
+		rcats::anim::AnimContext ctx;
+		rcats::plugin::ReadPlayerContext(ctx);
+		if (g_input && g_input->IsBlocking()) {
+			ctx.states |= rcats::anim::Bit(rcats::anim::State::kBlocking);
+		}
+		return ctx;
+	}
+
 	bool InstallAnimReplacer()
 	{
 		std::vector<rcats::anim::AnimRule> rules;
@@ -115,14 +128,7 @@ namespace
 		}
 		rcats::log::Info("Anim: {} replacement rule(s) loaded", rules.size());
 
-		g_anim = std::make_unique<rcats::anim::AnimReplacer>(std::move(rules), g_bus, []() {
-			rcats::anim::AnimContext ctx;
-			rcats::plugin::ReadPlayerContext(ctx);
-			if (g_input && g_input->IsBlocking()) {
-				ctx.states |= rcats::anim::Bit(rcats::anim::State::kBlocking);
-			}
-			return ctx;
-		});
+		g_anim = std::make_unique<rcats::anim::AnimReplacer>(std::move(rules), g_bus, &PlayerSituation);
 
 		// Check the engine functions the dynamic-idle backend will call (Phase 2 step 3).
 		// Data-side checks follow at game data ready.
@@ -159,10 +165,43 @@ namespace
 			g_attackGate = std::make_unique<rcats::anim::AttackGate>(g_bus, []() {
 				using rcats::anim::Slot;
 				return g_animPlayer->Backend().ReplacesVanilla() &&
-				       ((g_config.input.holdToPower && g_anim->CouldReplace(Slot::kPowerAttack)) || g_anim->CouldReplace(Slot::kLightAttack));
+				       ((g_config.input.holdToPower && g_anim->CouldReplace(Slot::kPowerAttack)) ||
+				           g_anim->CouldReplace(Slot::kLightAttack) || (g_combo && g_combo->CouldClaim()));
 			}, maxHoldSecs);
 			rcats::plugin::InstallAttackHook(*g_attackGate, g_config.input.attack);
 		}
+		return true;
+	}
+
+	std::vector<rcats::anim::AnimRule> LoadCombos()
+	{
+		std::ifstream file{ kCombosPath, std::ios::binary };
+		if (!file) {
+			rcats::log::Info("Combo: {} not found; no attack strings", kCombosPath);
+			return {};
+		}
+		std::stringstream text;
+		text << file.rdbuf();
+		auto loaded = rcats::anim::ParseCombos(text.str(), "R-CATS_Combos.ini");
+		for (const auto& warning : loaded.warnings) {
+			rcats::log::Warn("Combo: {}", warning);
+		}
+		for (const auto& combo : loaded.rules) {
+			rcats::log::Info("Combo: [{}], {} hit(s)", combo.name, combo.hits.size());
+		}
+		return std::move(loaded.rules);
+	}
+
+	bool InstallCombo()
+	{
+		if (!g_attackGate) {
+			// Vanilla would swing under every hit, and a hit could not follow on from another.
+			rcats::log::Warn("Combo: needs the AnimReplacer layer with Backend = idle, HoldBackVanillaAttack = 1 and the PlayerControls hook; off");
+			return false;
+		}
+		g_combo = std::make_unique<rcats::combo::ComboLayer>(LoadCombos(), g_bus, &PlayerSituation, &rcats::plugin::GamePaused,
+			!g_config.input.holdToPower);
+		g_anim->SetClaim([](const rcats::input::ActionEvent& a_event) { return g_combo->Claim(a_event); });
 		return true;
 	}
 
@@ -209,6 +248,9 @@ namespace
 			if (g_animPlayer) {
 				g_animPlayer->Reset();
 			}
+			if (g_combo) {
+				g_combo->SetCombos(LoadCombos());  // so windows can be tuned without a restart
+			}
 			rcats::plugin::ResetTransform();
 			break;
 		default:
@@ -249,6 +291,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 
 	g_layers.Register(rcats::LayerId::kInput, &InstallInput);
 	g_layers.Register(rcats::LayerId::kAnimReplacer, &InstallAnimReplacer);
+	g_layers.Register(rcats::LayerId::kCombo, &InstallCombo);
 	g_layers.Register(rcats::LayerId::kTransform, &InstallTransform);
 	g_layers.InstallAll(g_config);
 

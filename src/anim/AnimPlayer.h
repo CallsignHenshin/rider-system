@@ -15,6 +15,8 @@ namespace rcats::anim
 	struct ReplacementStarted
 	{
 		Slot slot;
+		std::string_view clip;  // valid during the event
+		double time{ 0.0 };     // of the press that asked for it
 	};
 
 	// Turns AnimReplacer's decisions into playback: takes each AnimRequest off the bus and

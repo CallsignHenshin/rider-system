@@ -31,6 +31,7 @@ namespace rcats::anim
 		_provider(std::move(a_provider))
 	{
 		_subscriptions.push_back(_bus.Subscribe<input::ActionEvent>([this](const input::ActionEvent& a_event) {
+			if (a_event.action == input::Action::kLightAttack && _claim && _claim(a_event)) return;
 			const auto slot = a_event.action == input::Action::kPowerAttack ? Slot::kPowerAttack : Slot::kLightAttack;
 			Request(slot, a_event.direction, a_event.time);
 		}));

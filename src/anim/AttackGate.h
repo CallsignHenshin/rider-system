@@ -64,5 +64,6 @@ namespace rcats::anim
 		bool _down{ false };
 		bool _recognised{ false };  // Input reported an action during this hold
 		double _pressedAt{ 0.0 };
+		double _claimedAt{ -1.0 };  // a string took a press we haven't been shown yet
 	};
 }

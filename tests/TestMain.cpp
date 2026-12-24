@@ -3,6 +3,7 @@
 #include "anim/AnimReplacer.h"
 #include "anim/AttackGate.h"
 #include "anim/HeldClip.h"
+#include "combo/ComboLayer.h"
 #include "core/BytePattern.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
@@ -740,6 +741,214 @@ Clip = guard.hkx
 		}
 	};
 
+	// Input -> AnimReplacer / ComboLayer -> AnimPlayer -> gate, wired as in Main.cpp.
+	struct ComboFixture
+	{
+		using Verdict = anim::AttackGate::Verdict;
+
+		EventBus bus;
+		std::vector<std::string> calls;
+		AnimContext ctx;
+		bool paused{ false };
+		double now{ 1.0 };
+		FakeBackend* fake;
+		anim::AnimReplacer replacer;
+		anim::AnimPlayer player;
+		input::InputLayer layer;
+		combo::ComboLayer combo;
+		anim::AttackGate gate;
+
+		ComboFixture() :
+			replacer(anim::ParseAnimRules("[J]\nSlot = LightAttack\nClip = jab.hkx\n"
+										  "[P]\nSlot = PowerAttack\nClip = p.hkx\n", "t.ini").rules, bus, [this]() { return ctx; }),
+			player(MakeBackend(), bus),
+			layer({}, bus),
+			combo(anim::ParseCombos("[S]\nWeapon = Unarmed\nState = !Sneaking\nHit = 1.hkx, 1.0, 1.5\nHit = 2.hkx, 0.8, 1.3\n"
+									"Hit = 3.hkx, 0.6, 1.2\n", "t.ini").rules, bus, [this]() { return ctx; }, [this]() { return paused; }),
+			gate(bus, [this]() { return combo.CouldClaim() || replacer.CouldReplace(Slot::kLightAttack); }, 0.35)
+		{
+			ctx.weapon = WeaponClass::kUnarmed;
+			replacer.SetClaim([this](const ActionEvent& a_event) { return combo.Claim(a_event); });
+		}
+		std::unique_ptr<anim::AnimBackend> MakeBackend()
+		{
+			auto backend = std::make_unique<FakeBackend>(calls);
+			fake = backend.get();
+			return backend;
+		}
+		void Wait(double a_seconds)
+		{
+			for (int frames = static_cast<int>(a_seconds * 100.0 + 0.5); frames > 0; --frames) layer.Update(now += 0.01);
+		}
+		// A quick tap; what the game gets to see of its release.
+		Verdict Tap()
+		{
+			layer.OnButton(LMB, true, now);
+			gate.OnAttackSample(true, true, now);
+			layer.OnButton(LMB, false, now);
+			return gate.OnAttackSample(false, false, now);
+		}
+		bool Played(std::initializer_list<const char*> a_clips)
+		{
+			std::vector<std::string> wanted;
+			for (const auto* clip : a_clips) wanted.push_back(std::string("play ") + clip);
+			return std::exchange(calls, {}) == wanted;
+		}
+	};
+
+	TEST(ComboChains)
+	{
+		ComboFixture f;
+		using V = ComboFixture::Verdict;
+		CHECK(f.Tap() == V::kSwallow && f.Played({ "1.hkx" }) && f.combo.CurrentHit() == 1);
+		f.Wait(0.5);
+		CHECK(f.Tap() == V::kSwallow && f.Played({}));  // early: remembered, and vanilla stays out
+		f.Wait(0.4);
+		CHECK(f.Played({}));
+		f.Wait(0.15);
+		CHECK(f.Played({ "2.hkx" }));
+		f.Wait(0.6);
+		CHECK(f.Tap() == V::kSwallow && f.Played({}));  // a little early: waits for the window
+		f.Wait(0.15);
+		CHECK(f.Played({}));
+		f.Wait(0.1);
+		CHECK(f.Played({ "3.hkx" }) && f.combo.CurrentHit() == 3);
+		f.Wait(0.5);
+		(void)f.Tap();
+		f.Wait(0.2);
+		CHECK(f.Played({ "1.hkx" }) && f.combo.CurrentHit() == 1);  // and round again
+	}
+
+	TEST(ComboMashing)
+	{
+		// The pace from the 2026-12-23 log, where most of these were thrown away.
+		ComboFixture f;
+		for (int i = 0; i < 12; ++i) {
+			CHECK(f.Tap() == ComboFixture::Verdict::kSwallow);
+			f.Wait(0.2);
+		}
+		CHECK(f.Played({ "1.hkx", "2.hkx", "3.hkx" }));
+		f.Wait(0.2);  // the last presses still count once
+		CHECK(f.Played({ "1.hkx" }));
+		f.Wait(3.0);
+		CHECK(f.Played({}) && f.combo.CurrentHit() == 0);
+	}
+
+	TEST(ComboHeld)
+	{
+		ComboFixture f;
+		using V = ComboFixture::Verdict;
+		// Starts on the press, and carries on with nothing leaking to vanilla.
+		f.layer.OnButton(LMB, true, f.now);
+		CHECK(f.Played({ "1.hkx" }));
+		CHECK(f.gate.OnAttackSample(true, true, f.now) == V::kSwallow);
+		const auto hold = [&](double a_seconds) {
+			bool quiet = true;
+			for (int frames = static_cast<int>(a_seconds * 100.0 + 0.5); frames > 0; --frames) {
+				f.layer.OnButton(LMB, true, f.now + 0.01);
+				f.Wait(0.01);
+				quiet &= f.gate.OnAttackSample(true, false, f.now) == V::kSwallow;
+			}
+			return quiet;
+		};
+		CHECK(hold(2.6) && f.Played({ "2.hkx", "3.hkx", "1.hkx" }));
+		f.layer.OnButton(LMB, false, f.now);
+		CHECK(f.gate.OnAttackSample(false, false, f.now) == V::kSwallow);
+		f.Wait(2.0);
+		CHECK(f.Played({}) && f.combo.CurrentHit() == 0);
+
+		// A power attack ends it, and the button still being down doesn't restart it.
+		f.layer.OnButton(LMB, true, f.now);
+		(void)f.gate.OnAttackSample(true, true, f.now);
+		f.layer.OnPowerAttack(f.now);
+		CHECK(hold(2.0) && f.Played({ "1.hkx", "p.hkx" }));
+		f.layer.OnButton(LMB, false, f.now);
+		CHECK(f.gate.OnAttackSample(false, false, f.now) == V::kSwallow && f.Played({}));
+
+		// A slow trigger pull: the game counts the press before Input does.
+		CHECK(f.gate.OnAttackSample(true, true, f.now) == V::kSwallow);
+		f.Wait(0.05);
+		f.layer.OnButton(LMB, true, f.now);
+		CHECK(f.Played({ "1.hkx" }) && f.gate.OnAttackSample(true, false, f.now) == V::kSwallow);
+		CHECK(f.gate.OnAttackSample(true, false, f.now + 1.0) == V::kSwallow);
+
+		// A lost release doesn't keep it going.
+		f.Wait(4.0);
+		CHECK(f.combo.CurrentHit() == 0);
+	}
+
+	TEST(ComboStartsOver)
+	{
+		ComboFixture f;
+		(void)f.Tap();
+		f.Wait(1.6);
+		CHECK(f.combo.CurrentHit() == 0);
+		(void)f.Tap();
+		CHECK(f.Played({ "1.hkx", "1.hkx" }));
+		// Menus stop the clock.
+		f.paused = true;
+		f.Wait(5.0);
+		f.paused = false;
+		f.Wait(1.1);
+		(void)f.Tap();
+		CHECK(f.Played({ "2.hkx" }));
+	}
+
+	TEST(ComboEndsWhenInterrupted)
+	{
+		ComboFixture f;
+		(void)f.Tap();
+		f.layer.OnPowerAttack(f.now);  // cuts in with its own rule
+		CHECK(f.Played({ "1.hkx", "p.hkx" }) && f.combo.CurrentHit() == 0);
+
+		(void)f.Tap();
+		f.ctx.canPlay = false;  // staggered
+		f.Wait(0.02);
+		CHECK(f.combo.CurrentHit() == 0 && f.Played({ "1.hkx" }));
+		CHECK(f.Tap() == ComboFixture::Verdict::kPass && f.Played({}));
+		f.ctx.canPlay = true;
+
+		(void)f.Tap();
+		f.Wait(0.8);
+		(void)f.Tap();          // queued,
+		f.ctx.canPlay = false;  // but then hit
+		f.Wait(0.3);
+		CHECK(f.Played({ "1.hkx" }));
+		f.ctx.canPlay = true;
+
+		(void)f.Tap();
+		f.combo.SetCombos({});
+		CHECK(f.combo.CurrentHit() == 0 && f.Tap() == ComboFixture::Verdict::kSwallow);
+		CHECK(f.Played({ "1.hkx", "jab.hkx" }));  // without strings the single rules are back
+	}
+
+	TEST(ComboFallsBack)
+	{
+		ComboFixture f;
+		f.ctx.weapon = WeaponClass::kOneHandMelee;
+		(void)f.Tap();
+		CHECK(f.Played({ "jab.hkx" }) && f.combo.CurrentHit() == 0);
+		f.ctx.weapon = WeaponClass::kUnarmed;
+		f.fake->accept = false;
+		CHECK(f.Tap() == ComboFixture::Verdict::kReplayPress);  // no clip: vanilla gets its attack
+		CHECK(f.Played({ "1.hkx", "jab.hkx" }) && f.combo.CurrentHit() == 0);
+	}
+
+	TEST(CombosParse)
+	{
+		const auto parse = [](std::string a_lines) { return anim::ParseCombos("[S]\n" + a_lines, "t.ini"); };
+		const auto good = parse("Weapon = Unarmed\nHit = a/b.hkx, 0.5, 1\nHit = c.hkx, 0, 2\n");
+		CHECK(good.warnings.empty() && good.rules.size() == 1 && good.rules[0].hits.size() == 2);
+		CHECK(good.rules[0].hits[0].clip == "a\\b.hkx" && good.rules[0].hits[0].from == 0.5 && good.rules[0].hits[0].until == 1.0);
+		CHECK(good.rules[0].slot == Slot::kLightAttack);
+		for (const auto* bad : { "", "Hit = a.hkx\n", "Hit = a.hkx, 1, 1\n", "Hit = a.hkx, -1, 1\n", "Hit = a.hkx, x, 1\n", "Hit = a.hkx, 1, 2, 3\n" }) {
+			const auto result = parse(bad);
+			CHECK(result.rules.empty() && !result.warnings.empty());
+		}
+		CHECK(parse("Clip = a.hkx\nHit = a.hkx, 1, 2\n").warnings.size() == 1);
+		CHECK(!anim::ParseAnimRules("[S]\nSlot = LightAttack\nHit = a.hkx, 1, 2\n", "t.ini").warnings.empty());
+	}
+
 	TEST(AttackGateSwallowsReplacedAttack)
 	{
 		GateFixture f;
@@ -857,6 +1066,26 @@ Clip = guard.hkx
 		CHECK(anim::HeldClipReplaced(false, 3000ms));          // a stimpak took over: leave it
 		CHECK(!anim::HeldClipReplaced(false, 100ms));          // quick tap, may still be loading
 		CHECK(!anim::HeldClipReplaced(std::nullopt, 3000ms));  // unknown: don't risk getting stuck
+	}
+
+	TEST(ClipOverClipSwitchesState)
+	{
+		CHECK(!anim::UseSecondState(false, true));   // the second state is the busy one, or neither
+		CHECK(anim::UseSecondState(true, true));     // hit 2 over hit 1
+		CHECK(!anim::UseSecondState(true, false));   // the last clip is over
+		CHECK(anim::UseSecondState(true, std::nullopt));  // can't tell: the free one is always safe
+	}
+
+	TEST(TransformBeltOverSuit)
+	{
+		const std::string items = "[Items]\nBelt = A.esp:0x802\nSuit = A.esp:0x800\n";
+		const std::string steps = "[Henshin]\nStep = 1, SuitOn\n[Revert]\nStep = 1, SuitOff\n";
+		const auto without = transform::ParseTransformSetup(items + steps);
+		CHECK(without.warnings.empty() && without.setup.Usable() && !without.setup.beltOverSuit);
+		const auto with = transform::ParseTransformSetup(items + "BeltOverSuit = A.esp:0x804\n" + steps);
+		CHECK(with.warnings.empty() && with.setup.beltOverSuit && with.setup.beltOverSuit->id == 0x804 && with.setup.belt->id == 0x802);
+		const auto empty = transform::ParseTransformSetup(items + "BeltOverSuit =\n" + steps);
+		CHECK(empty.warnings.empty() && !empty.setup.beltOverSuit);
 	}
 
 	TEST(TransformFormRefs)

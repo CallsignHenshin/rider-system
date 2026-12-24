@@ -52,9 +52,10 @@ namespace rcats::anim
 		class Parser
 		{
 		public:
-			Parser(AnimRulesLoadResult& a_result, std::string_view a_source) :
+			Parser(AnimRulesLoadResult& a_result, std::string_view a_source, bool a_combos = false) :
 				_result(a_result),
-				_source(a_source)
+				_source(a_source),
+				_combos(a_combos)
 			{}
 
 			void Line(std::size_t a_lineNo, std::string_view a_line)
@@ -75,6 +76,7 @@ namespace rcats::anim
 					_current = AnimRule{};
 					_current->name = std::string(text::Trim(line.substr(1, line.size() - 2)));
 					_current->source = std::string(_source);
+					if (_combos) _current->slot = Slot::kLightAttack;
 					_hasSlot = false;
 					_skipping = false;
 					return;
@@ -106,12 +108,12 @@ namespace rcats::anim
 					Warn(std::format("rule [{}] skipped because of the errors above", rule.name));
 					return;
 				}
-				if (!_hasSlot) {
-					Warn(std::format("rule [{}] has no Slot, skipped", rule.name));
+				if (_combos ? rule.hits.empty() : rule.clip.empty()) {
+					Warn(std::format("rule [{}] has no {}, skipped", rule.name, _combos ? "Hit" : "Clip"));
 					return;
 				}
-				if (rule.clip.empty()) {
-					Warn(std::format("rule [{}] has no Clip, skipped", rule.name));
+				if (!_combos && !_hasSlot) {
+					Warn(std::format("rule [{}] has no Slot, skipped", rule.name));
 					return;
 				}
 				if (rule.requiredStates & rule.forbiddenStates) {
@@ -161,10 +163,30 @@ namespace rcats::anim
 				});
 			}
 
+			// "clip, from, until"
+			void ParseHit(std::string_view a_key, std::string_view a_value)
+			{
+				std::vector<std::string_view> fields;
+				text::ForEachListItem(a_value, [&](std::string_view a_item) { fields.push_back(a_item); });
+				const auto from = fields.size() == 3 ? text::ParseFloat(fields[1]) : std::nullopt;
+				const auto until = fields.size() == 3 ? text::ParseFloat(fields[2]) : std::nullopt;
+				if (!from || !until || !(*from >= 0.0f) || !(*until > *from)) {
+					BadValue(a_key, a_value);
+					return;
+				}
+				ComboHit hit{ std::string(fields[0]), *from, *until };
+				std::ranges::replace(hit.clip, '/', '\\');
+				_current->hits.push_back(std::move(hit));
+			}
+
 			void Value(std::string_view a_key, std::string_view a_value)
 			{
 				auto& rule = *_current;
-				if (EqualsIgnoreCase(a_key, "Slot")) {
+				if (_combos && EqualsIgnoreCase(a_key, "Hit")) {
+					ParseHit(a_key, a_value);
+				} else if (_combos && (EqualsIgnoreCase(a_key, "Slot") || EqualsIgnoreCase(a_key, "Clip"))) {
+					Warn(std::format("[{}] {} has no use in a string; it needs Hit lines", rule.name, a_key));
+				} else if (EqualsIgnoreCase(a_key, "Slot")) {
 					if (const auto slot = ParseSlot(a_value)) {
 						rule.slot = *slot;
 						_hasSlot = true;
@@ -212,6 +234,7 @@ namespace rcats::anim
 			std::string_view _source;
 			std::optional<AnimRule> _current;
 			std::size_t _lineNo{ 0 };
+			bool _combos;  // reading attack strings
 			bool _hasSlot{ false };
 			bool _bad{ false };
 			bool _skipping{ false };
@@ -277,6 +300,15 @@ namespace rcats::anim
 	{
 		AnimRulesLoadResult result;
 		Parser parser(result, a_source);
+		text::ForEachLine(a_text, [&](std::size_t a_lineNo, std::string_view a_line) { parser.Line(a_lineNo, a_line); });
+		parser.Finish();
+		return result;
+	}
+
+	AnimRulesLoadResult ParseCombos(std::string_view a_text, std::string_view a_source)
+	{
+		AnimRulesLoadResult result;
+		Parser parser(result, a_source, true);
 		text::ForEachLine(a_text, [&](std::size_t a_lineNo, std::string_view a_line) { parser.Line(a_lineNo, a_line); });
 		parser.Finish();
 		return result;

@@ -91,6 +91,13 @@ namespace rcats::plugin
 		return ok;
 	}
 
+	bool GamePaused()
+	{
+		static const auto slot = TryAddress(ids::UI_Singleton);
+		const auto* ui = slot ? *reinterpret_cast<RE::UI* const*>(*slot) : nullptr;
+		return ui && ui->GameIsPaused();
+	}
+
 	void ReadPlayerContext(anim::AnimContext& a_ctx)
 	{
 		a_ctx.canPlay = false;

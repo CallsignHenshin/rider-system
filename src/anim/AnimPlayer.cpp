@@ -59,7 +59,7 @@ namespace rcats::anim
 		}
 		if (accepted) {
 			if (_backend->ReplacesVanilla()) {
-				_bus.Publish(ReplacementStarted{ a_request.slot });
+				_bus.Publish(ReplacementStarted{ a_request.slot, a_request.clip, a_request.time });
 			}
 		} else {
 			// The backend couldn't start it, so whatever vanilla does is what the player sees.

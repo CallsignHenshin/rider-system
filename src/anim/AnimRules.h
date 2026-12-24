@@ -70,6 +70,14 @@ namespace rcats::anim
 		bool canPlay{ true };
 	};
 
+	// One attack of a string (see combo/ComboLayer.h).
+	struct ComboHit
+	{
+		std::string clip;
+		double from{ 0.0 };   // seconds into the clip: from here a press starts the next hit
+		double until{ 0.0 };  // and from here it starts the string over
+	};
+
 	// One replacement: "in this situation, play this clip instead". Empty condition lists
 	// mean "any". Among the rules that match, the highest Priority wins; on a tie, the one
 	// defined first wins, so load order is predictable.
@@ -86,6 +94,7 @@ namespace rcats::anim
 		StateMask forbiddenStates{ 0 };
 		int priority{ 0 };
 		std::string clip;    // .hkx path, relative to Data\Meshes (as the engine expects)
+		std::vector<ComboHit> hits{};  // strings only, which have no clip
 		bool enabled{ true };
 
 		[[nodiscard]] bool Matches(const AnimContext& a_ctx) const noexcept;
@@ -100,6 +109,9 @@ namespace rcats::anim
 	// Parses a rules file (INI-style, one [section] per rule). Broken rules are reported and
 	// skipped; the others still load. a_source names the file in rules and warnings.
 	[[nodiscard]] AnimRulesLoadResult ParseAnimRules(std::string_view a_text, std::string_view a_source);
+
+	// The same for attack strings: "Hit = clip, from, until" lines instead of Slot and Clip.
+	[[nodiscard]] AnimRulesLoadResult ParseCombos(std::string_view a_text, std::string_view a_source);
 
 	// Best matching rule, or nullptr when vanilla should play.
 	[[nodiscard]] const AnimRule* Resolve(const std::vector<AnimRule>& a_rules, const AnimContext& a_ctx) noexcept;

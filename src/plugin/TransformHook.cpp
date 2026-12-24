@@ -3,6 +3,7 @@
 #include "TransformHook.h"
 
 #include "EngineIDs.h"
+#include "GameEffects.h"
 #include "InputQueue.h"
 #include "InputSink.h"
 #include "PlayerGuard.h"
@@ -57,34 +58,6 @@ namespace rcats::plugin
 			RE::BSTSmartPointer<RE::TBO_InstanceData> instance;
 		};
 		std::vector<WornItem> g_outfit;
-
-		RE::PlayerCharacter* Player() noexcept
-		{
-			const auto slot = TryAddress(ids::PlayerCharacter_Singleton);
-			return slot ? *reinterpret_cast<RE::PlayerCharacter* const*>(*slot) : nullptr;
-		}
-
-		RE::TESForm* Lookup(const FormRef& a_ref)
-		{
-			auto* data = RE::TESDataHandler::GetSingleton();
-			const auto id = data ? data->LookupFormID(a_ref.id, a_ref.plugin) : 0;
-			if (id == 0) return nullptr;
-			using FormMap = RE::BSTHashMap<std::uint32_t, RE::TESForm*>;
-			const auto mapSlot = TryAddress(ids::TESForm_AllForms);
-			const auto lockAddress = TryAddress(ids::TESForm_AllFormsMapLock);
-			const auto map = mapSlot ? *reinterpret_cast<FormMap* const*>(*mapSlot) : nullptr;
-			if (!map || !lockAddress) return nullptr;
-			RE::BSAutoReadLock lock{ reinterpret_cast<RE::BSReadWriteLock*>(*lockAddress) };
-			const auto it = map->find(id);
-			return it != map->end() ? it->second : nullptr;
-		}
-
-		template <class T>
-		T* Lookup(const FormRef& a_ref)
-		{
-			auto* form = Lookup(a_ref);
-			return form ? form->As<T>() : nullptr;
-		}
 
 		RE::TBO_InstanceData* InstanceOf(const RE::BGSInventoryItem::Stack& a_stack)
 		{
@@ -142,9 +115,17 @@ namespace rcats::plugin
 			}
 		}
 
-		void SuitOn(RE::PlayerCharacter& a_player, RE::TESBoundObject* a_suit)
+		// What the sequences put on and take off. The belts can be null: then they stay as they are.
+		struct Gear
 		{
-			const auto suit = Find(a_player, a_suit);
+			RE::TESBoundObject* suit{ nullptr };
+			RE::TESBoundObject* belt{ nullptr };
+			RE::TESBoundObject* beltOverSuit{ nullptr };
+		};
+
+		void SuitOn(RE::PlayerCharacter& a_player, const Gear& a_gear)
+		{
+			const auto suit = Find(a_player, a_gear.suit);
 			if (!suit.owned || suit.worn) {
 				log::Warn("Transform: the suit is {}", suit.worn ? "already on" : "not in the player's inventory");
 				return;
@@ -160,22 +141,34 @@ namespace rcats::plugin
 				const std::scoped_lock lock{ g_lock };
 				g_outfit = std::move(outfit);
 			}
-			Equip(a_player, a_suit, nullptr, suit.stackID);
+			Equip(a_player, a_gear.suit, nullptr, suit.stackID);
+
+			// Same slot as the regular belt, so equipping it takes that one off.
+			if (!a_gear.beltOverSuit) return;
+			if (const auto belt = Find(a_player, a_gear.beltOverSuit); !belt.owned) {
+				log::Warn("Transform: the over-suit belt is not in the player's inventory; keeping the regular one");
+			} else if (!belt.worn) {
+				Equip(a_player, a_gear.beltOverSuit, nullptr, belt.stackID);
+				log::Info("Transform: over-suit belt on");
+			}
 		}
 
-		void SuitOff(RE::PlayerCharacter& a_player, RE::TESBoundObject* a_suit)
+		void SuitOff(RE::PlayerCharacter& a_player, const Gear& a_gear)
 		{
 			std::vector<WornItem> outfit;
 			{
 				const std::scoped_lock lock{ g_lock };
 				outfit = std::exchange(g_outfit, {});
 			}
-			Unequip(a_player, a_suit);
+			const bool swapBelt = a_gear.beltOverSuit && Find(a_player, a_gear.beltOverSuit).worn;
+			Unequip(a_player, a_gear.suit);
+			if (swapBelt) Unequip(a_player, a_gear.beltOverSuit);
 
+			bool beltBack = false;
 			int restored = 0;
 			int kept = 0;
 			for (const auto& worn : outfit) {
-				if (worn.object == a_suit) continue;
+				if (worn.object == a_gear.suit || worn.object == a_gear.beltOverSuit) continue;
 				std::optional<std::uint32_t> stackID;
 				bool stillWorn = false;
 				ForEachArmor(a_player, [&](RE::TESBoundObject& a_item, RE::BGSInventoryItem::Stack& a_stack, std::uint32_t a_index) {
@@ -186,28 +179,22 @@ namespace rcats::plugin
 				if (stackID && !stillWorn) {
 					Equip(a_player, worn.object, worn.instance.get(), *stackID);
 					++restored;
+					beltBack |= worn.object == a_gear.belt;
 				} else if (stillWorn) {
 					++kept;
 				}
 			}
 			log::Info("Transform: suit off; put back {} item(s), {} had stayed on", restored, kept);
-		}
-
-		void PlaySoundFile(const std::string& a_file)
-		{
-			auto* audio = RE::BSAudioManager::GetSingleton();
-			if (!audio) return;
-			// The game's own calls with a loose file pass a path starting at "sound\", and these
-			// flags and priority (seen in AE 1.11.240's callers of GetSoundHandleByFile).
-			const RE::BSResource::ID id{ a_file.c_str() };
-			RE::BSSoundHandle handle;
-			audio->GetSoundHandleByFile(handle, id, 0x91, 0x80);
-			if (!handle.IsValid() || !handle.Play()) {
-				log::Warn("Transform: the game would not play {}", a_file);
+			// The outfit is forgotten when a save loads, but the belt is always known.
+			if (swapBelt && !beltBack && a_gear.belt) {
+				if (const auto belt = Find(a_player, a_gear.belt); belt.owned && !belt.worn) {
+					Equip(a_player, a_gear.belt, nullptr, belt.stackID);
+					log::Info("Transform: regular belt back on");
+				}
 			}
 		}
 
-		void RunStep(const Step& a_step, const std::optional<FormRef>& a_suit)
+		void RunStep(const Step& a_step, const std::optional<FormRef>& a_suit, const std::optional<FormRef>& a_belt, const std::optional<FormRef>& a_beltOverSuit)
 		{
 			auto* player = Player();
 			if (!player) return;
@@ -217,7 +204,7 @@ namespace rcats::plugin
 			log::Debug("Transform: {:.2f} s {}", a_step.time, ToString(a_step.kind));
 			switch (a_step.kind) {
 			case StepKind::kSound:
-				PlaySoundFile(a_step.file);
+				if (!PlaySoundFile(a_step.file)) log::Warn("Transform: the game would not play {}", a_step.file);
 				break;
 			case StepKind::kShader:
 				if (auto* shader = Lookup<RE::TESEffectShader>(a_step.form)) player->ApplyEffectShader(shader, a_step.seconds);
@@ -234,7 +221,10 @@ namespace rcats::plugin
 			case StepKind::kSuitOn:
 			case StepKind::kSuitOff:
 				if (auto* suit = a_suit ? Lookup<RE::TESObjectARMO>(*a_suit) : nullptr) {
-					a_step.kind == StepKind::kSuitOn ? SuitOn(*player, suit) : SuitOff(*player, suit);
+					const Gear gear{ suit, a_belt ? Lookup<RE::TESObjectARMO>(*a_belt) : nullptr,
+						a_beltOverSuit ? Lookup<RE::TESObjectARMO>(*a_beltOverSuit) : nullptr };
+					if (a_beltOverSuit && !gear.beltOverSuit) log::Warn("Transform: the over-suit belt's plugin or form was not found");
+					a_step.kind == StepKind::kSuitOn ? SuitOn(*player, gear) : SuitOff(*player, gear);
 				} else {
 					log::Warn("Transform: the suit's plugin or form was not found");
 				}
@@ -319,8 +309,10 @@ namespace rcats::plugin
 			if (!player) return false;
 			const auto* belt = Lookup(*g_setup.belt);
 			const auto* suit = Lookup(*g_setup.suit);
+			// Counts as the belt too, or taking the suit off by hand would leave you unable to transform.
+			const auto* over = g_setup.beltOverSuit ? Lookup(*g_setup.beltOverSuit) : nullptr;
 			// The suit alone is enough to change back, so nobody is stuck in it without the belt.
-			if (!(belt && Find(*player, belt).worn) && !(suit && Find(*player, suit).worn)) return false;
+			if (!(belt && Find(*player, belt).worn) && !(over && Find(*player, over).worn) && !(suit && Find(*player, suit).worn)) return false;
 			anim::AnimContext context;
 			ReadPlayerContext(context);
 			if (!context.canPlay) {
@@ -389,8 +381,8 @@ namespace rcats::plugin
 			if (g_guardLeft > 0.0 && (g_guardLeft -= step) <= 0.0) SetPlayerGuard(false);
 			g_sequencer.Advance(step, [](const Step& a_step) {
 				if (const auto tasks = F4SE::GetTaskInterface()) {
-					tasks->AddTask([step = a_step, suit = g_setup.suit, epoch = g_epoch.load()]() {
-						if (epoch == g_epoch) RunStep(step, suit);
+					tasks->AddTask([step = a_step, suit = g_setup.suit, belt = g_setup.belt, over = g_setup.beltOverSuit, epoch = g_epoch.load()]() {
+						if (epoch == g_epoch) RunStep(step, suit, belt, over);
 					});
 				}
 			});
@@ -623,7 +615,8 @@ namespace rcats::plugin
 			return;
 		}
 		const auto found = [](const FormRef& a_ref) { return Lookup<RE::TESObjectARMO>(a_ref) ? "found" : "NOT found (plugin off, or wrong ID)"; };
-		log::Info("Transform: belt {}, suit {}", found(*g_setup.belt), found(*g_setup.suit));
+		log::Info("Transform: belt {}, suit {}, over-suit belt {}", found(*g_setup.belt), found(*g_setup.suit),
+			g_setup.beltOverSuit ? found(*g_setup.beltOverSuit) : "not set");
 	}
 
 	void ResetTransform()

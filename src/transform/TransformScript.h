@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/FormRef.h"
 #include "transform/CameraScript.h"
 
 #include <cstdint>
@@ -13,13 +14,8 @@
 // (movesets, powerup modes) comes in phase 9.
 namespace rcats::transform
 {
-	// A form as "Plugin.esp:0x800": the ID without its load order part.
-	struct FormRef
-	{
-		std::string plugin;
-		std::uint32_t id{ 0 };
-	};
-	[[nodiscard]] std::optional<FormRef> ParseFormRef(std::string_view a_text);
+	using rcats::FormRef;
+	using rcats::ParseFormRef;
 
 	enum class StepKind : std::uint8_t
 	{
@@ -57,6 +53,7 @@ namespace rcats::transform
 	struct TransformSetup
 	{
 		std::optional<FormRef> belt;  // must be worn to transform
+		std::optional<FormRef> beltOverSuit;  // optional: worn instead of the belt while suited
 		std::optional<FormRef> suit;  // equipped and unequipped by the sequences
 		Sequence henshin;      // the quick one, for fights
 		Sequence henshinFull;  // optional: with no enemies around

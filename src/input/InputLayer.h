@@ -45,6 +45,21 @@ namespace rcats::input
 		double time;          // seconds, same clock the sink feeds in
 	};
 
+	// Published when Attack goes down and again when it's let go, before anyone knows whether it's a
+	// tap or a hold. A tap's kLightAttack comes just before the release.
+	struct AttackButtonEvent
+	{
+		bool down;
+		Direction direction;
+		double time;
+	};
+
+	// Published once per frame while the player's controls are being read.
+	struct FrameEvent
+	{
+		double time;
+	};
+
 	// Turns raw button / stick samples into directional attack actions, and holds the
 	// most recent one in a buffer for Combo to consume when a cancel window opens.
 	//

@@ -3,6 +3,8 @@
 #include "anim/AnimPlayer.h"
 #include "core/Log.h"
 
+#include <utility>
+
 namespace rcats::anim
 {
 	AttackGate::AttackGate(EventBus& a_bus, std::function<bool()> a_canReplace, double a_maxHoldSecs) :
@@ -21,6 +23,13 @@ namespace rcats::anim
 				log::Debug("Anim: vanilla attack replaced");
 			}
 		}));
+		_subscriptions.push_back(_bus.Subscribe<AttackClaimed>([this](const AttackClaimed& a_event) {
+			const std::scoped_lock lock{ _lock };
+			// Input sees a press before the game's handler does, so usually it isn't pending yet. The
+			// other way round happens on a slow trigger pull, which the game counts sooner.
+			if (_phase == Phase::kPending) _phase = Phase::kReplaced;
+			else _claimedAt = a_event.time;
+		}));
 	}
 
 	AttackGate::~AttackGate()
@@ -38,6 +47,13 @@ namespace rcats::anim
 			_down = true;
 			_recognised = false;
 			_pressedAt = a_now;
+			// Both come from the same frame; the time limit is for a press the game never got.
+			constexpr double kSamePress = 0.25;
+			const double claimedAt = std::exchange(_claimedAt, -1.0);
+			if (claimedAt >= 0.0 && a_now - claimedAt <= kSamePress) {
+				_phase = Phase::kReplaced;
+				return Verdict::kSwallow;
+			}
 			_phase = _canReplace && _canReplace() ? Phase::kPending : Phase::kOpen;
 			if (_phase == Phase::kOpen) {
 				return Verdict::kPass;

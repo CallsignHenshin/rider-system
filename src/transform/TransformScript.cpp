@@ -3,7 +3,6 @@
 #include "core/Text.h"
 
 #include <algorithm>
-#include <charconv>
 #include <format>
 
 namespace rcats::transform
@@ -73,21 +72,6 @@ namespace rcats::transform
 		return "?";
 	}
 
-	std::optional<FormRef> ParseFormRef(std::string_view a_text)
-	{
-		const auto colon = a_text.rfind(':');
-		if (colon == std::string_view::npos) return std::nullopt;
-		const auto plugin = Trim(a_text.substr(0, colon));
-		auto digits = Trim(a_text.substr(colon + 1));
-		if (digits.starts_with("0x") || digits.starts_with("0X")) digits.remove_prefix(2);
-		std::uint32_t id = 0;
-		const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), id, 16);
-		if (plugin.empty() || digits.empty() || error != std::errc{} || end != digits.data() + digits.size() || id == 0 || id > 0xFFFFFF) {
-			return std::nullopt;
-		}
-		return FormRef{ std::string(plugin), id };
-	}
-
 	TransformLoadResult ParseTransformSetup(std::string_view a_text)
 	{
 		TransformLoadResult result;
@@ -113,7 +97,9 @@ namespace rcats::transform
 
 			auto& setup = result.setup;
 			if (EqualsIgnoreCase(section, "Items")) {
-				auto* target = EqualsIgnoreCase(key, "Belt") ? &setup.belt : EqualsIgnoreCase(key, "Suit") ? &setup.suit : nullptr;
+				auto* target = EqualsIgnoreCase(key, "Belt") ? &setup.belt :
+				               EqualsIgnoreCase(key, "BeltOverSuit") ? &setup.beltOverSuit :
+				               EqualsIgnoreCase(key, "Suit") ? &setup.suit : nullptr;
 				if (!target) {
 					warn("unknown setting");
 				} else if (!value.empty() && !(*target = ParseFormRef(value))) {

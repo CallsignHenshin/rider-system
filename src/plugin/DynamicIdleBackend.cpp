@@ -59,6 +59,13 @@ namespace rcats::plugin
 			       text::EqualsIgnoreCase(View(a_idle.animEventName), "dyn_ActivationLoop");
 		}
 
+		// A copy of dyn_Activation's state, to start a clip while that one is busy: see UseSecondState.
+		bool IsSecondTemplate(const RE::TESIdleForm& a_idle) noexcept
+		{
+			return ContainsIgnoreCase(View(a_idle.behaviorGraphName), "RaiderRoot") &&
+			       text::EqualsIgnoreCase(View(a_idle.animEventName), "dyn_ActivationNoTransition");
+		}
+
 		RE::PlayerCharacter* Player() noexcept
 		{
 			const auto slot = TryAddress(ids::PlayerCharacter_Singleton);
@@ -134,6 +141,7 @@ namespace rcats::plugin
 		RE::TESIdleForm* named = nullptr;
 		RE::TESIdleForm* best = nullptr;
 		_heldTemplate = nullptr;
+		_secondTemplate = nullptr;
 		int bestScore = std::numeric_limits<int>::min();
 
 		for (auto* idle : *idles) {
@@ -150,6 +158,9 @@ namespace rcats::plugin
 			}
 			if (!_heldTemplate && IsHeldTemplate(*idle)) {
 				_heldTemplate = idle;
+			}
+			if (!_secondTemplate && IsSecondTemplate(*idle)) {
+				_secondTemplate = idle;
 			}
 			if (const auto score = TemplateScore(*idle); score > bestScore) {
 				bestScore = score;
@@ -183,6 +194,15 @@ namespace rcats::plugin
 				_heldTemplate->GetFormEditorID() ? _heldTemplate->GetFormEditorID() : "?", View(_heldTemplate->animEventName));
 		} else {
 			log::Warn("Anim[idle]: no looping dyn_ idle found; held clips will play once");
+		}
+		if (_secondTemplate && text::EqualsIgnoreCase(View(_secondTemplate->animEventName), View(_template->animEventName))) {
+			_secondTemplate = nullptr;
+		}
+		if (_secondTemplate) {
+			log::Info("Anim[idle]: template for a clip over another {} (event '{}')",
+				_secondTemplate->GetFormEditorID() ? _secondTemplate->GetFormEditorID() : "?", View(_secondTemplate->animEventName));
+		} else {
+			log::Warn("Anim[idle]: no second dyn_ state found; a clip started over another may not show");
 		}
 		_ready = true;
 		return true;
@@ -294,10 +314,10 @@ namespace rcats::plugin
 		}
 	}
 
-	RE::TESIdleForm* DynamicIdleBackend::GetOrCreateIdle(const std::string& a_clip, bool a_held)
+	RE::TESIdleForm* DynamicIdleBackend::GetOrCreateIdle(const std::string& a_clip, State a_state)
 	{
 		const std::scoped_lock lock{ _idlesLock };
-		if (const auto it = _idles.find({ a_clip, a_held }); it != _idles.end()) {
+		if (const auto it = _idles.find({ a_clip, a_state }); it != _idles.end()) {
 			return it->second;
 		}
 		const auto table = TryAddress(ids::IFormFactory_Factories);
@@ -312,13 +332,14 @@ namespace rcats::plugin
 		}
 		// No conditions and no parent: we pass testConditions = false and decide in our
 		// own rules when the clip applies.
-		const auto* source = a_held && _heldTemplate ? _heldTemplate : _template;
+		const auto* source = a_state == State::kHeld && _heldTemplate     ? _heldTemplate :
+		                     a_state == State::kSecond && _secondTemplate ? _secondTemplate : _template;
 		idle->data = source->data;
 		idle->behaviorGraphName = source->behaviorGraphName;
 		idle->animEventName = source->animEventName;
 		idle->animFileName = a_clip.c_str();
-		_idles.emplace(std::pair{ a_clip, a_held }, idle);
-		log::Debug("Anim[idle]: created runtime idle {:08X} for {}", idle->GetFormID(), a_clip);
+		_idles.emplace(std::pair{ a_clip, a_state }, idle);
+		log::Debug("Anim[idle]: created runtime idle {:08X} ({}) for {}", idle->GetFormID(), View(idle->animEventName), a_clip);
 		return idle;
 	}
 
@@ -332,7 +353,14 @@ namespace rcats::plugin
 			log::Warn("Anim[idle]: player process not available; [{}] not played", a_ruleName);
 			return;
 		}
-		auto* idle = GetOrCreateIdle(a_clip, a_held);
+		auto state = a_held ? State::kHeld : State::kFirst;
+		if (!a_held && _secondTemplate) {
+			bool driven = false;
+			const auto active = player->GetGraphVariableImplBool("bAnimationDriven", driven) ? std::optional{ driven } : std::nullopt;
+			const std::scoped_lock lock{ _idlesLock };
+			if (anim::UseSecondState(_lastState == State::kFirst, active)) state = State::kSecond;
+		}
+		auto* idle = GetOrCreateIdle(a_clip, state);
 		if (!idle) {
 			return;
 		}
@@ -343,13 +371,17 @@ namespace rcats::plugin
 		const auto setupSpecialIdle = reinterpret_cast<SetupSpecialIdle_t>(_support.setupSpecialIdle);
 		const bool started = setupSpecialIdle(process, *player, RE::DEFAULT_OBJECT::kActionIdle, idle, false, nullptr);
 		if (started) {
+			{
+				const std::scoped_lock lock{ _idlesLock };
+				_lastState = state;
+			}
 			if (a_held) {
 				const std::scoped_lock lock{ _idlesLock };
 				_heldSince = std::chrono::steady_clock::now();
 				_heldFile = process->high ? View(process->high->loadingDynamicIdleFilename) : std::string_view{};
 				log::Debug("Anim[idle]:   active file '{}'", _heldFile);
 			}
-			log::Info("Anim[idle]: playing [{}] {}{}", a_ruleName, a_clip, a_held ? " (held)" : "");
+			log::Info("Anim[idle]: playing [{}] {}{}", a_ruleName, a_clip, a_held ? " (held)" : state == State::kSecond ? " (over another clip)" : "");
 		} else {
 			log::Warn("Anim[idle]: the engine refused [{}] {} (actor busy or graph has no dynamic idle state)", a_ruleName, a_clip);
 		}
