@@ -57,13 +57,31 @@ disabled from config so problems can be isolated.
 6. Movement + lock-on
 7. Parkour
 8. Skills
-9. Transform
+9. Transform, with character packs (see below)
 10. Crossover content (aerial attacks off vaults, ledge Rider Kick)
 11. Vehicles — Rider Machine. Upstream CommonLibF4 now has most of Havok (hknp) reverse-engineered,
     which makes a drivable vehicle feasible; scope it when we get here.
 
 **Current phase: 3.** (A small Transform prototype comes first, by request: play a clip, flash, equip
 the suit, and back. The full layer stays at 9.)
+
+## Character packs (part of Transform)
+
+Goal: modders can bring in any character and make its henshin show accurate, without editing R-CATS's
+own files. Nothing may be hardcoded to one character.
+
+- **Packs:** one folder per character with its belt, suit, forms, animations, camera, combos and
+  effects. The belt being worn picks the pack. Settle the format early, before anyone builds on the
+  current single INI files.
+- **Effect types to add:** armor pieces that fly in and attach, suits that appear bit by bit, glowing
+  lines and lights, silhouettes and full-screen backdrops; color, size, position and timing per effect.
+- **Starter library:** original smoke, flash, energy ring, particle burst and backdrop effects that
+  modders can recolor and reuse.
+- **Authoring tools:** a mesh checker that finds (and where possible fixes) what stops an effect from
+  showing, henshin replay from any point with settings reloaded, clear messages for anything missing.
+- **Limit:** whatever Fallout 4 can draw. New shader types would be a separate project.
+
+Order: get mesh effects showing in game, then the pack format, then the rest with the full Transform step.
 
 ## Working conventions
 
