@@ -99,12 +99,38 @@ namespace rcats::plugin
 			return found;
 		}
 
+		// Lets the player take off, again, whatever of a_items is locked on (see Equip).
+		int Unlock(RE::PlayerCharacter& a_player, const std::vector<RE::TESBoundObject*>& a_items)
+		{
+			for (auto* item : a_items) a_player.SetEquipStateLocked(item, false);
+			return static_cast<int>(a_items.size());
+		}
+
+		// The locked armor worn in any slot a_new needs.
+		std::vector<RE::TESBoundObject*> LockedUnder(RE::PlayerCharacter& a_player, RE::TESBoundObject* a_new)
+		{
+			std::vector<RE::TESBoundObject*> locked;
+			const auto* armor = a_new ? a_new->As<RE::TESObjectARMO>() : nullptr;
+			if (!armor) return locked;
+			ForEachArmor(a_player, [&](RE::TESBoundObject& a_item, RE::BGSInventoryItem::Stack& a_stack, std::uint32_t) {
+				if (!a_stack.IsEquipped() || !a_stack.flags.any(RE::BGSInventoryItem::Stack::Flag::kEquipStateLocked)) return;
+				const auto* worn = a_item.As<RE::TESObjectARMO>();
+				if (worn && (worn->bipedModelData.bipedObjectSlots & armor->bipedModelData.bipedObjectSlots)) locked.push_back(&a_item);
+			});
+			return locked;
+		}
+
 		// Queued, as Papyrus EquipItem / UnequipItem do: like Papyrus, tasks run on worker threads.
+		//
+		// Never "forced": the engine hands that argument on to AddWornItem and then the inventory,
+		// which marks the stack kEquipStateLocked, and the player can no longer take the item off
+		// (traced in AE 1.11.240: EquipObject -> 2230478 -> AddWornItem 2230482 -> 2194166).
+		// Unforced, the game refuses to push off locked armor instead, so callers unlock that first.
 		void Equip(RE::PlayerCharacter& a_player, RE::TESBoundObject* a_object, RE::TBO_InstanceData* a_instance, std::uint32_t a_stackID)
 		{
 			if (auto* manager = RE::ActorEquipManager::GetSingleton()) {
 				const RE::BGSObjectInstance instance{ a_object, a_instance };
-				manager->EquipObject(&a_player, instance, a_stackID, 1, nullptr, true, true, false, false, false);
+				manager->EquipObject(&a_player, instance, a_stackID, 1, nullptr, true, false, false, false, false);
 			}
 		}
 		void Unequip(RE::PlayerCharacter& a_player, RE::TESBoundObject* a_object)
@@ -141,6 +167,9 @@ namespace rcats::plugin
 				const std::scoped_lock lock{ g_lock };
 				g_outfit = std::move(outfit);
 			}
+			// Versions before 2026-12-24 locked on whatever they put back; this also frees that.
+			const int freed = Unlock(a_player, LockedUnder(a_player, a_gear.suit)) + Unlock(a_player, LockedUnder(a_player, a_gear.beltOverSuit));
+			if (freed) log::Info("Transform: unlocked {} worn item(s) in the suit's way", freed);
 			Equip(a_player, a_gear.suit, nullptr, suit.stackID);
 
 			// Same slot as the regular belt, so equipping it takes that one off.
@@ -161,6 +190,9 @@ namespace rcats::plugin
 				outfit = std::exchange(g_outfit, {});
 			}
 			const bool swapBelt = a_gear.beltOverSuit && Find(a_player, a_gear.beltOverSuit).worn;
+			// Saves made in a suit from before the fix still have it locked, which would block the outfit.
+			Unlock(a_player, LockedUnder(a_player, a_gear.suit));
+			Unlock(a_player, LockedUnder(a_player, a_gear.beltOverSuit));
 			Unequip(a_player, a_gear.suit);
 			if (swapBelt) Unequip(a_player, a_gear.beltOverSuit);
 
