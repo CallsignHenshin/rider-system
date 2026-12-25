@@ -3,11 +3,13 @@
 #include "DynamicIdleBackend.h"
 
 #include "EngineIDs.h"
+#include "MainThread.h"
 #include "SafeID.h"
 
 #include "anim/HeldClip.h"
 #include "core/Log.h"
 #include "core/Text.h"
+#include "effects/ClipEvents.h"
 
 namespace rcats::plugin
 {
@@ -60,10 +62,32 @@ namespace rcats::plugin
 		}
 
 		// A copy of dyn_Activation's state, to start a clip while that one is busy: see UseSecondState.
+		//
+		// Not quite a copy: dyn_Activation's clip generator has a trigger that sends idleStop shortly
+		// before the clip's end (0.3 s in MeleeBehavior, 0.34 in MTBehavior, 0.1 in WeaponBehavior).
+		// The one here has no triggers in any of the three, and idleStop is the only way out. A string
+		// left after hit 2 stood in its last pose for good, unable to move (in-game 2026-12-24). So we
+		// send idleStop ourselves; see EndDelay.
 		bool IsSecondTemplate(const RE::TESIdleForm& a_idle) noexcept
 		{
 			return ContainsIgnoreCase(View(a_idle.behaviorGraphName), "RaiderRoot") &&
 			       text::EqualsIgnoreCase(View(a_idle.animEventName), "dyn_ActivationNoTransition");
+		}
+
+		// Seconds from the start of a second-state clip until it has to be ended.
+		double EndDelay(const std::string& a_clip)
+		{
+			constexpr double kBlendOut = 0.3;
+			constexpr double kUnknown = 3.0;  // better a clip cut short than being stuck
+			std::ifstream file{ "Data/Meshes/" + a_clip, std::ios::binary };
+			std::stringstream bytes;
+			if (file) bytes << file.rdbuf();
+			const auto info = file ? effects::ReadClip(bytes.str()) : std::nullopt;
+			if (!info || info->length <= 0.0) {
+				log::Warn("Anim[idle]: can't tell how long {} is (not a loose file?); ending it after {:.0f} s", a_clip, kUnknown);
+				return kUnknown;
+			}
+			return std::max(info->length - kBlendOut, info->length * 0.5);
 		}
 
 		RE::PlayerCharacter* Player() noexcept
@@ -220,26 +244,20 @@ namespace rcats::plugin
 		if (held && !_support.cancelIdleLoad) {
 			return false;  // a quick tap could leave it looping
 		}
-		const auto tasks = F4SE::GetTaskInterface();
-		if (!tasks) {
-			return false;
-		}
-		tasks->AddTask([this, epoch = _epoch.load(), clip = a_request.clip, rule = a_request.ruleName, held]() {
+		return PostToMain([this, epoch = _epoch.load(), clip = a_request.clip, rule = a_request.ruleName, held]() {
 			if (epoch == _epoch) {
 				PlayNow(clip, rule, held);
 			}
 		});
-		return true;
 	}
 
 	void DynamicIdleBackend::Stop()
 	{
-		const auto tasks = F4SE::GetTaskInterface();
-		if (!tasks || !_support.cancelIdleLoad) {
+		if (!_support.cancelIdleLoad) {
 			return;
 		}
-		// Tasks run in the order they were queued, so a quick tap still plays before it stops.
-		tasks->AddTask([this, epoch = _epoch.load()]() {
+		// Runs in the order posted, so a quick tap still plays before it stops.
+		PostToMain([this, epoch = _epoch.load()]() {
 			if (epoch == _epoch) {
 				StopNow();
 			}
@@ -250,6 +268,7 @@ namespace rcats::plugin
 	{
 		++_epoch;
 		const std::scoped_lock lock{ _idlesLock };
+		_endTimer.Cancel();
 		if (!_idles.empty()) {
 			// Forgotten, not deleted: the engine may own or have freed them by the time it matters.
 			log::Debug("Anim[idle]: dropping {} runtime idle(s) before the load", _idles.size());
@@ -257,7 +276,20 @@ namespace rcats::plugin
 		}
 	}
 
-	void DynamicIdleBackend::StopNow()
+	void DynamicIdleBackend::OnFrame(double a_now, bool a_paused)
+	{
+		std::uint32_t clip = 0;
+		{
+			const std::scoped_lock lock{ _idlesLock };
+			if (!_endTimer.OnFrame(a_now, a_paused)) return;
+			clip = _clipNumber;
+		}
+		PostToMain([this, clip, epoch = _epoch.load()]() {
+			if (epoch == _epoch) StopNow(clip);
+		});
+	}
+
+	void DynamicIdleBackend::StopNow(std::optional<std::uint32_t> a_clip)
 	{
 		auto* player = Player();
 		auto* process = player ? player->currentProcess : nullptr;
@@ -279,15 +311,17 @@ namespace rcats::plugin
 		std::chrono::steady_clock::time_point since;
 		{
 			const std::scoped_lock lock{ _idlesLock };
-			ours = _heldFile;
-			since = _heldSince;
+			if (a_clip && *a_clip != _clipNumber) return;  // the next clip already started
+			_endTimer.Cancel();
+			ours = _endFile;
+			since = _endSince;
 		}
 		const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since);
 		bool flag = false;
 		const std::optional<bool> loopFlag = player->GetGraphVariableImplBool("bAnimationDriven", flag) ? std::optional{ flag } : std::nullopt;
-		log::Debug("Anim[idle]: release after {} ms, loop flag {}", held.count(), !loopFlag ? "unreadable" : *loopFlag ? "on" : "off");
+		log::Debug("Anim[idle]: ending the clip after {} ms, animation flag {}", held.count(), !loopFlag ? "unreadable" : *loopFlag ? "on" : "off");
 		if (anim::HeldClipReplaced(loopFlag, held)) {
-			log::Info("Anim[idle]: not stopping, the held clip was already replaced");
+			log::Info("Anim[idle]: not stopping, the clip was already over or replaced");
 			return;
 		}
 		if (!active.empty() && !ours.empty() && !text::EqualsIgnoreCase(View(active), ours)) {
@@ -306,11 +340,11 @@ namespace rcats::plugin
 		// Straight to the graph: see EngineIDs.h for why not AIProcess::StopCurrentIdle.
 		const bool accepted = player->NotifyAnimationGraphImpl("IdleStop");
 		if (accepted) {
-			log::Info("Anim[idle]: stopped the held clip{}", active.empty() ? " (no active file recorded)" : "");
+			log::Info("Anim[idle]: stopped the clip{}", active.empty() ? " (no active file recorded)" : "");
 		} else if (active.empty()) {
-			log::Debug("Anim[idle]: nothing to stop, the held clip had already ended");
+			log::Debug("Anim[idle]: nothing to stop, the clip had already ended");
 		} else {
-			log::Warn("Anim[idle]: the graph did not take IdleStop; the held clip may keep playing");
+			log::Warn("Anim[idle]: the graph did not take IdleStop; the clip may keep playing");
 		}
 	}
 
@@ -354,7 +388,7 @@ namespace rcats::plugin
 			return;
 		}
 		auto state = a_held ? State::kHeld : State::kFirst;
-		if (!a_held && _secondTemplate) {
+		if (!a_held && _secondTemplate && _support.cancelIdleLoad) {  // without it we couldn't end the clip
 			bool driven = false;
 			const auto active = player->GetGraphVariableImplBool("bAnimationDriven", driven) ? std::optional{ driven } : std::nullopt;
 			const std::scoped_lock lock{ _idlesLock };
@@ -365,6 +399,8 @@ namespace rcats::plugin
 			return;
 		}
 
+		const double endDelay = state == State::kSecond ? EndDelay(a_clip) : 0.0;
+
 		// Same call Papyrus Actor.PlayIdle makes (CommonLibF4's AIProcess::PlayIdle), but
 		// through our own verified address.
 		using SetupSpecialIdle_t = bool (*)(RE::AIProcess*, RE::Actor&, RE::DEFAULT_OBJECT, RE::TESIdleForm*, bool, RE::TESObjectREFR*);
@@ -374,12 +410,14 @@ namespace rcats::plugin
 			{
 				const std::scoped_lock lock{ _idlesLock };
 				_lastState = state;
-			}
-			if (a_held) {
-				const std::scoped_lock lock{ _idlesLock };
-				_heldSince = std::chrono::steady_clock::now();
-				_heldFile = process->high ? View(process->high->loadingDynamicIdleFilename) : std::string_view{};
-				log::Debug("Anim[idle]:   active file '{}'", _heldFile);
+				++_clipNumber;
+				_endTimer.Cancel();
+				if (state != State::kFirst) {
+					_endSince = std::chrono::steady_clock::now();
+					_endFile = process->high ? View(process->high->loadingDynamicIdleFilename) : std::string_view{};
+					log::Debug("Anim[idle]:   active file '{}'", _endFile);
+				}
+				if (state == State::kSecond) _endTimer.Start(endDelay);
 			}
 			log::Info("Anim[idle]: playing [{}] {}{}", a_ruleName, a_clip, a_held ? " (held)" : state == State::kSecond ? " (over another clip)" : "");
 		} else {

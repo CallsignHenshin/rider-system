@@ -84,6 +84,7 @@ namespace rcats
 	{
 		log::Level logLevel{ log::Level::kInfo };
 		bool crashTrace{ true };  // log the caller when the C runtime ends the game (CrashTrace)
+		bool mainThread{ true };  // do engine work on the main thread (Main::OnIdle hook)
 		std::array<bool, kLayerCount> layers{ []() {
 			std::array<bool, kLayerCount> all{};
 			all.fill(true);
@@ -92,7 +93,9 @@ namespace rcats
 		InputConfig input{};
 		AnimConfig anim{};
 		bool transformInvulnerable{ true };  // no damage, stagger or knockdown during a henshin (hit hooks)
+		bool effectsLight{ true };  // real lights from clip markers
 		bool effectsShake{ true };  // camera shake from clip markers (ThirdPersonState hook)
+		bool transformBuff{ true };  // stronger while suited (stat, hit and overencumbered hooks)
 		bool transformCamera{ true };  // camera shots during a transformation (ThirdPersonState hook)
 
 		[[nodiscard]] bool IsEnabled(LayerId a_id) const noexcept { return layers[static_cast<std::size_t>(a_id)]; }

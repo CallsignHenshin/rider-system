@@ -3,8 +3,10 @@
 #include "anim/AnimReplacer.h"
 #include "anim/AttackGate.h"
 #include "anim/HeldClip.h"
+#include "anim/ClipTimer.h"
 #include "combo/ComboLayer.h"
 #include "core/BytePattern.h"
+#include "core/WorkQueue.h"
 #include "core/Config.h"
 #include "core/EventBus.h"
 #include "core/Keys.h"
@@ -18,12 +20,14 @@
 #include "transform/CameraPath.h"
 #include "transform/TransformScript.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -538,6 +542,7 @@ Clip    = off.hkx
 		ctx.slot = a_slot;
 		ctx.direction = a_dir;
 		ctx.weapon = a_weapon;
+		ctx.suited = true;
 		return ctx;
 	}
 
@@ -551,6 +556,31 @@ Clip    = off.hkx
 		CHECK(MatchesPattern(code, "  48  89 "));        // extra spaces
 		CHECK(!MatchesPattern(code, "48 89 5C 24 11"));  // one byte off
 		CHECK(!MatchesPattern(code, "48 89 5C 24 10 55 00"));  // longer than the code
+	}
+
+	TEST(BytePatternHooked)
+	{
+		constexpr std::string_view kPattern = "48 89 5C 24 10 44 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E9 48 81 EC B0 00 00 00";
+		std::vector<std::uint8_t> code{ 0x48, 0x89, 0x5C, 0x24, 0x10, 0x44, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55,
+			0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0xE9, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00 };
+		CHECK(MatchesPattern(code, kPattern));
+		CHECK(!MatchesHookedPattern(code, kPattern));  // not hooked
+
+		auto near = code;  // as found in the log, 2026-12-24
+		std::ranges::copy(std::vector<std::uint8_t>{ 0xE9, 0x3E, 0x5C, 0x29, 0xFF }, near.begin());
+		CHECK(!MatchesPattern(near, kPattern));
+		CHECK(MatchesHookedPattern(near, kPattern));
+		near[6] ^= 1;  // some other function behind the jump
+		CHECK(!MatchesHookedPattern(near, kPattern));
+
+		auto far = code;
+		std::ranges::copy(std::vector<std::uint8_t>{ 0xFF, 0x25, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0x90 }, far.begin());
+		CHECK(MatchesHookedPattern(far, kPattern));
+		far.back() ^= 1;
+		CHECK(!MatchesHookedPattern(far, kPattern));
+
+		CHECK(!MatchesHookedPattern(near, "48 89 5C 24 10 44"));  // too little left to compare
+		CHECK(!MatchesHookedPattern({}, kPattern));
 	}
 
 	TEST(BytePatternRejectsMalformed)
@@ -655,9 +685,11 @@ Colour = red
 		const auto rules = anim::ParseAnimRules(R"(
 [Jab]
 Slot = LightAttack
+Suit = Any
 Clip = jab.hkx
 [Guard]
 Slot = Block
+Suit = Any
 Clip = guard.hkx
 )", "test.ini").rules;
 
@@ -727,6 +759,7 @@ Clip = guard.hkx
 			layer(HoldConfig(), bus),
 			gate(bus, [this]() { return fake->replaces && replacer.CouldReplace(Slot::kPowerAttack); }, 0.5)
 		{
+			ctx.suited = true;
 			ctx.weapon = WeaponClass::kUnarmed;
 		}
 
@@ -771,6 +804,7 @@ Clip = guard.hkx
 									"Hit = 3.hkx, 0.6, 1.2\n", "t.ini").rules, bus, [this]() { return ctx; }, [this]() { return paused; }),
 			gate(bus, [this]() { return combo.CouldClaim() || replacer.CouldReplace(Slot::kLightAttack); }, 0.35)
 		{
+			ctx.suited = true;
 			ctx.weapon = WeaponClass::kUnarmed;
 			replacer.SetClaim([this](const ActionEvent& a_event) { return combo.Claim(a_event); });
 		}
@@ -938,6 +972,65 @@ Clip = guard.hkx
 		CHECK(f.Played({ "1.hkx", "jab.hkx" }) && f.combo.CurrentHit() == 0);
 	}
 
+	TEST(CombatNeedsSuit)
+	{
+		ComboFixture f;
+		f.ctx.suited = false;  // the game's own attacks, light and power
+		CHECK(f.Tap() == ComboFixture::Verdict::kPass && f.Played({}) && f.combo.CurrentHit() == 0);
+		f.bus.Publish(ActionEvent{ Action::kPowerAttack, Direction::kNeutral, f.now });
+		CHECK(f.Played({}));
+		f.Wait(0.1);
+		f.ctx.suited = true;
+		CHECK(f.Tap() == ComboFixture::Verdict::kSwallow && f.Played({ "1.hkx" }));
+		f.Wait(0.2);
+		(void)f.Tap();
+		f.ctx.suited = false;  // the suit came off: the kept press must not go on with the string
+		f.Wait(1.5);
+		CHECK(f.Played({}) && f.combo.CurrentHit() == 0);
+	}
+
+	TEST(SuitCondition)
+	{
+		const auto suitOf = [](std::string a_lines) {
+			const auto result = anim::ParseAnimRules("[R]\nClip = a.hkx\n" + a_lines, "t.ini");
+			return result.rules.empty() ? std::nullopt : std::optional{ result.rules[0].suit };
+		};
+		using anim::Suit;
+		CHECK(suitOf("Slot = LightAttack\n") == Suit::kOn && suitOf("Slot = Block\n") == Suit::kOn);
+		CHECK(suitOf("Slot = Idle\n") == Suit::kAny && suitOf("Suit = On\nSlot = Idle\n") == Suit::kOn);
+		CHECK(suitOf("Slot = PowerAttack\nSuit = any\n") == Suit::kAny && suitOf("Slot = Block\nSuit = Off\n") == Suit::kOff);
+		CHECK(!suitOf("Slot = Block\nSuit = maybe\n"));
+		const auto combos = anim::ParseCombos("[A]\nHit = a.hkx, 1, 2\n[B]\nSuit = Any\nHit = b.hkx, 1, 2\n", "t.ini").rules;
+		CHECK(combos.size() == 2 && combos[0].suit == Suit::kOn && combos[1].suit == Suit::kAny);
+		auto ctx = Ctx(Slot::kLightAttack, Direction::kNeutral);
+		ctx.suited = false;
+		const auto* rule = anim::Resolve(combos, ctx);
+		CHECK(rule && rule->name == "B");
+	}
+
+	TEST(ClipTimerEndsOnce)
+	{
+		anim::ClipTimer timer;
+		double now = 5.0;
+		const auto wait = [&](double a_seconds, bool a_paused = false) {
+			int ended = 0;
+			for (int i = static_cast<int>(a_seconds * 100.0 + 0.5); i > 0; --i) ended += timer.OnFrame(now += 0.01, a_paused);
+			return ended;
+		};
+		CHECK(wait(1.0) == 0);
+		timer.Start(1.0);
+		CHECK(wait(0.9) == 0 && wait(5.0, true) == 0 && timer.Active());  // paused: the clip stands still
+		CHECK(wait(0.3) == 1 && !timer.Active() && wait(3.0) == 0);
+		timer.Start(1.0);
+		now += 60.0;  // a hitch counts as one short frame
+		CHECK(wait(0.5) == 0 && timer.Active());
+		timer.Start(1.0);  // the next clip starts it over
+		CHECK(wait(0.9) == 0 && wait(0.2) == 1);
+		timer.Start(0.5);
+		timer.Cancel();
+		CHECK(wait(1.0) == 0);
+	}
+
 	TEST(CombosParse)
 	{
 		const auto parse = [](std::string a_lines) { return anim::ParseCombos("[S]\n" + a_lines, "t.ini"); };
@@ -969,6 +1062,7 @@ Clip = guard.hkx
 
 		// Animation at 0, its one track at 0x40, annotations at 0x60, texts after them.
 		std::vector<std::pair<std::uint32_t, std::uint32_t>> fixups{ { 0x28, 0x40 }, { 0x48, 0x60 } };
+		put(kData + 0x14, 2.5f);
 		put(kData + 0x30, std::int32_t{ 1 });
 		put(kData + 0x50, static_cast<std::int32_t>(a_events.size()));
 		const auto texts = 0x60 + a_events.size() * 0x10;
@@ -997,6 +1091,8 @@ Clip = guard.hkx
 			CHECK((*events)[0].name == "Flash" && (*events)[1].name == "SoundPlay.Whoosh");
 			CHECK(std::abs((*events)[1].time - 0.5) < 1e-6);
 		}
+		const auto info = effects::ReadClip(file);
+		CHECK(info && info->length == 2.5 && info->events.size() == 2);
 		const auto none = effects::ReadClipEvents(MakeClip({}));
 		CHECK(none && none->empty());
 		CHECK(!effects::ReadClipEvents("") && !effects::ReadClipEvents("not a clip at all, but long enough to have a header in it, perhaps"));
@@ -1037,6 +1133,18 @@ Clip = guard.hkx
 		for (const auto* bad : { "Color = red", "Color = FF00", "Scroll = 1, x", "Tile = 1, 2, 3", "Brightness = -1", "Blend = Maybe", "Shine = 1" }) {
 			CHECK(effects::ParseEffectRules(std::string("[Body B]\n") + bad).warnings.size() == 1);
 		}
+
+		// Lights: read like looks, fade in from where the last one was, hold, fade out.
+		const auto lit = effects::ParseEffectRules("[A]\nEvent = a\nDo = Light, red, 2\n[Light Red]\nColor = ff8001\nRadius = 450\nBrightness = 4\nFadeIn = 0.5\nFadeOut = 1\n");
+		CHECK(lit.warnings.empty() && lit.lights.size() == 1 && lit.lights[0].color.g == 128 && lit.lights[0].radius == 450.0f);
+		const auto level = [&](double a_time, float a_start = 0.0f, double a_seconds = 2.0) { return effects::LightLevel(lit.lights[0], a_start, a_time, a_seconds).value_or(-1.0f); };
+		CHECK(level(0) == 0.0f && level(0, 6.0f) == 6.0f && level(0.25) == 2.0f && level(0.25, 6.0f) == 5.0f && level(2) == 4.0f && level(2.5) == 2.0f && level(3) == -1.0f);
+		CHECK(level(0.25, 0.0f, 0.25) == 2.0f && level(0.75, 0.0f, 0.25) == 1.0f);  // over before it was fully on
+		CHECK(effects::ParseEffectRules("[A]\nEvent = a\nDo = Light, none\n[Body None]\n").warnings.size() == 1);
+		for (const auto* bad : { "Color = red", "Radius = -1", "Radius = 9999", "Brightness = x", "Edge = FF0000" }) {
+			CHECK(effects::ParseEffectRules(std::string("[Light B]\n") + bad).warnings.size() == 1);
+		}
+		CHECK(effects::LightLevel({ .fadeIn = 0.0f, .fadeOut = 0.0f }, 0.0f, 0.0, 1.0) == 3.0f && !effects::LightLevel({ .fadeIn = 0.0f, .fadeOut = 0.0f }, 0.0f, 1.01, 1.0));
 
 		// The same marker can do one thing early in a clip and another late.
 		const auto timed = effects::ParseEffectRules("[Late]\nEvent = a\nDo = Sound, late\nFrom = 9.5\n[Early]\nEvent = a\nDo = Sound, early\nUntil = 2\n");
@@ -1251,6 +1359,7 @@ Clip = guard.hkx
 			anim::AnimReplacer replacer(anim::ParseAnimRules(kRules, "test.ini").rules, bus, [&]() {
 				++providerCalls;
 				AnimContext ctx;
+				ctx.suited = true;
 				ctx.weapon = WeaponClass::kUnarmed;
 				ctx.direction = Direction::kBack;  // must be overwritten by the event's direction
 				return ctx;
@@ -1289,11 +1398,44 @@ Clip = guard.hkx
 		CHECK(anim::UseSecondState(true, std::nullopt));  // can't tell: the free one is always safe
 	}
 
+	TEST(WorkQueueOrder)
+	{
+		WorkQueue queue;
+		std::vector<int> ran;
+		queue.Drain();
+		queue.Push([&]() { ran.push_back(1); queue.Push([&]() { ran.push_back(3); }); });
+		queue.Push([&]() { ran.push_back(2); });
+		CHECK(ran.empty());
+		queue.Drain();
+		CHECK((ran == std::vector{ 1, 2 }));  // what the work itself pushed waits a turn
+		queue.Drain();
+		CHECK((ran == std::vector{ 1, 2, 3 }));
+		queue.Drain();
+		CHECK(ran.size() == 3);
+
+		std::atomic<int> sum{ 0 };
+		std::vector<std::jthread> threads;
+		for (int t = 0; t < 4; ++t) threads.emplace_back([&]() { for (int i = 0; i < 500; ++i) queue.Push([&]() { ++sum; }); });
+		for (int i = 0; i < 50; ++i) queue.Drain();
+		threads.clear();
+		queue.Drain();
+		CHECK(sum == 2000);
+	}
+
+	TEST(BodyLookDark)
+	{
+		const auto r = effects::ParseEffectRules("[Body A]\nColor = FF0000\nDark = 0.7\nRise = 0.4\n[Body B]\nColor = FF0000\n");
+		CHECK(r.warnings.empty() && r.looks.size() == 2);
+		CHECK(r.looks[0].dark == 0.7f && r.looks[0].rise == 0.4f && r.looks[1].dark == 0.0f);
+		CHECK(!effects::ParseEffectRules("[Body A]\nDark = -1\n").warnings.empty());
+	}
+
 	TEST(DiagnosticsConfig)
 	{
-		CHECK(ParseConfig("").config.crashTrace && ParseConfig("").config.effectsShake);
-		const auto off = ParseConfig("[General]\nCrashTrace = 0\n[Effects]\nCameraShake = 0\n");
-		CHECK(off.warnings.empty() && !off.config.crashTrace && !off.config.effectsShake);
+		CHECK(ParseConfig("").config.mainThread && !ParseConfig("[General]\nMainThread = 0\n").config.mainThread);
+		CHECK(ParseConfig("").config.crashTrace && ParseConfig("").config.effectsShake && ParseConfig("").config.effectsLight);
+		const auto off = ParseConfig("[General]\nCrashTrace = 0\n[Effects]\nCameraShake = 0\nLights = 0\n");
+		CHECK(off.warnings.empty() && !off.config.crashTrace && !off.config.effectsShake && !off.config.effectsLight);
 		CHECK(ParseConfig("[General]\nCrashTrace = maybe\n").warnings.size() == 1);
 	}
 
@@ -1307,6 +1449,38 @@ Clip = guard.hkx
 		CHECK(with.warnings.empty() && with.setup.beltOverSuit && with.setup.beltOverSuit->id == 0x804 && with.setup.belt->id == 0x802);
 		const auto empty = transform::ParseTransformSetup(items + "BeltOverSuit =\n" + steps);
 		CHECK(empty.warnings.empty() && !empty.setup.beltOverSuit);
+	}
+
+	TEST(SuitBuffParses)
+	{
+		const auto none = transform::ParseTransformSetup("");
+		CHECK(none.setup.buff == transform::SuitBuff{});  // on unless changed
+		const auto set = transform::ParseTransformSetup("[Buff]\nAttack = 2\nhealth = 1.25\nStamina = 3\nToughness = 50\nResistances = 0\nCarryAnything = 0\n");
+		CHECK(set.warnings.empty());
+		CHECK((set.setup.buff == transform::SuitBuff{ 2.0f, 1.25f, 3.0f, 50.0f, 0.0f, false }));
+		// Zero health would be death, and nothing could be divided by it.
+		const auto bad = transform::ParseTransformSetup("[Buff]\nHealth = 0\nStamina = -1\nAttack = lots\nToughness = -5\nCarryAnything = 2\nLuck = 3\n");
+		CHECK(bad.warnings.size() == 6 && bad.setup.buff == transform::SuitBuff{});
+		CHECK(!ParseConfig("[Transform]\nBuff = 0\n").config.transformBuff && ParseConfig("").config.transformBuff);
+	}
+
+	TEST(SuitBuffKeepsShare)
+	{
+		// As the engine does it: stored maximum and damage, shown through the buff.
+		const transform::StatChange health{ .scale = 1.5f };
+		const float maximum = 100.0f;
+		float damage = 0.0f;
+		const auto shown = [&]() { return health.Shown(maximum + damage); };
+		CHECK(shown() == 150.0f);
+		damage += health.Stored(-120.0f);
+		CHECK(std::abs(shown() - 30.0f) < 0.01f);
+		CHECK(maximum + damage > 0.0f && std::abs(maximum + damage - 20.0f) < 0.01f);  // suit off: still alive, still 20%
+		damage += health.Stored(15.0f);
+		CHECK(std::abs(shown() - 45.0f) < 0.01f);
+		damage += health.Stored(-45.0f);
+		CHECK(shown() <= 0.01f && maximum + damage <= 0.01f);  // dead with the suit is dead without
+		const transform::StatChange resist{ .add = 100.0f };
+		CHECK(resist.Shown(25.0f) == 125.0f && transform::StatChange{}.Shown(7.0f) == 7.0f && transform::StatChange{}.Stored(7.0f) == 7.0f);
 	}
 
 	TEST(TransformFormRefs)

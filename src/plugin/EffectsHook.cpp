@@ -4,6 +4,7 @@
 
 #include "EngineIDs.h"
 #include "GameEffects.h"
+#include "MainThread.h"
 #include "PlayerContext.h"
 #include "PlayerGuard.h"
 #include "SafeID.h"
@@ -31,6 +32,26 @@ namespace rcats::plugin
 		std::vector<BodyLook> g_looks;
 		std::unordered_map<std::string, RE::TESEffectShader*> g_shaders;  // by look
 
+		std::vector<LightLook> g_lights;  // under g_artLock
+		bool g_lightReady{ false };
+
+		// The one running light. Only the main thread touches it, under its lock.
+		struct RunningLight
+		{
+			RE::NiPointer<RE::BSLight> light;  // what the scene knows
+			RE::NiPointer<RE::NiLight> source;  // the thing in the player's 3D
+			LightLook look;
+			float start{ 0.0f };
+			double elapsed{ 0.0 };
+			double seconds{ 0.0 };
+			std::chrono::steady_clock::time_point frame;
+			const void* root{ nullptr };  // the player's 3D it is in; only ever compared
+		};
+		std::mutex g_lightLock;
+		RunningLight g_light;
+		RE::TESObjectLIGH* g_lightForm{ nullptr };
+		std::atomic<bool> g_lightOn{ false };
+
 		using ThirdPersonUpdate_t = void (*)(RE::TESCameraState*, RE::BSTSmartPointer<RE::TESCameraState>&);
 		ThirdPersonUpdate_t g_cameraPrevious{ nullptr };  // Transform's hook, or the game's own
 		std::mutex g_shakeLock;
@@ -57,10 +78,11 @@ namespace rcats::plugin
 			for (const auto& warning : loaded.warnings) {
 				log::Warn("Effects: R-CATS_Effects.ini {}", warning);
 			}
-			log::Info("Effects: {} rule(s), {} body look(s)", loaded.rules.size(), loaded.looks.size());
+			log::Info("Effects: {} rule(s), {} body look(s), {} light(s)", loaded.rules.size(), loaded.looks.size(), loaded.lights.size());
 			{
 				const std::scoped_lock lock{ g_artLock };
 				g_looks = std::move(loaded.looks);
+				g_lights = std::move(loaded.lights);
 			}
 			return std::move(loaded.rules);
 		}
@@ -119,11 +141,16 @@ namespace rcats::plugin
 			set(data.textureBlendOperation, 1);
 			set(data.textureZTestFunction, 3);
 			set(data.textureBlendModeDest, a_look.glow ? 2 : 6);
-			data.fillColor1 = data.fillColor2 = data.fillColor3 = Pack(a_look.color);
-			data.fillColorScaleA[0] = a_look.rise > 0.0f ? 0.0f : a_look.brightness;
-			data.fillColorScaleA[1] = data.fillColorScaleA[2] = a_look.brightness;
-			data.fillColorTimeA[1] = std::max(a_look.rise, kAtOnce);
-			data.fillColorTimeA[2] = data.fillColorTimeA[1] + 1.0f;
+			// Three keys of color and brightness over time; the last one's stays. Black is made with the
+			// color: at brightness 0 the game stops drawing the look and the body shows (seen in game).
+			const float rise = std::max(a_look.rise, kAtOnce);
+			const bool dark = a_look.dark > 0.0f;
+			data.fillColor1 = dark || a_look.rise > 0.0f ? 0 : Pack(a_look.color);
+			data.fillColor2 = dark ? 0 : Pack(a_look.color);
+			data.fillColor3 = Pack(a_look.color);
+			std::ranges::fill(data.fillColorScaleA, a_look.brightness);
+			data.fillColorTimeA[1] = dark ? a_look.dark : rise;
+			data.fillColorTimeA[2] = data.fillColorTimeA[1] + (dark ? rise : 1.0f);
 			data.fillAlphaFadeInTime = std::max(a_look.fadeIn, kAtOnce);
 			data.fillAlphaFullTime = 0.01f;
 			data.fillAlphaFadeOutTime = std::max(a_look.fadeOut, kAtOnce);
@@ -135,7 +162,7 @@ namespace rcats::plugin
 			data.fillTextureVScale = a_look.tileV;
 			data.edgeExponentValue = a_look.edgePower;
 			data.edgeColor = Pack(a_look.edge);
-			data.edgeAlphaFadeInTime = std::max({ a_look.fadeIn, a_look.rise, kAtOnce });
+			data.edgeAlphaFadeInTime = std::max({ a_look.fadeIn, a_look.dark + a_look.rise, kAtOnce });
 			data.edgeAlphaFullTime = 0.01f;
 			data.edgeAlphaFadeOutTime = data.fillAlphaFadeOutTime;
 			data.edgeAlphaPersistentPercent = data.edgeAlphaFullPercent = a_look.edgeOpacity;
@@ -166,8 +193,124 @@ namespace rcats::plugin
 			return g_shaders.emplace(look->name, shader).first->second;
 		}
 
+		// Needs g_lightLock. Out of the scene's list first, then out of the 3D: the order the game uses.
+		void RemoveLight()
+		{
+			ExpectMainThread("removing a light");
+			g_lightOn = false;
+			if (g_light.light) {
+				using Remove_t = void (*)(RE::ShadowSceneNode*, RE::NiPointer<RE::BSLight>&);
+				if (auto* scene = *reinterpret_cast<RE::ShadowSceneNode**>(*TryAddress(ids::ShadowSceneNode_Singleton))) {
+					reinterpret_cast<Remove_t>(*TryAddress(ids::ShadowSceneNode_RemoveLight))(scene, g_light.light);
+				}
+			}
+			if (g_light.source && g_light.source->parent) g_light.source->parent->DetachChild(g_light.source.get());
+			g_light = {};
+		}
+
+		// A light record that is never placed: only the settings GenDynamic copies. The numbers not
+		// taken from the look are what vanilla's effect lights have.
+		RE::TESObjectLIGH* LightForm(const LightLook& a_look)
+		{
+			if (!g_lightForm) {
+				const auto table = TryAddress(ids::IFormFactory_Factories);
+				const auto factory = table ? reinterpret_cast<RE::IFormFactory* const*>(*table)[std::to_underlying(RE::ENUM_FORM_ID::kLIGH)] : nullptr;
+				auto* made = factory ? static_cast<RE::TESForm*>(factory->DoCreate()) : nullptr;
+				g_lightForm = made ? made->As<RE::TESObjectLIGH>() : nullptr;
+			}
+			auto* form = g_lightForm;
+			if (!form) return nullptr;
+			auto& data = form->data;
+			data.time = -1;
+			data.radius = static_cast<std::uint32_t>(a_look.radius);
+			data.color = Pack(a_look.color);
+			data.flags = RE::OBJ_LIGH::Flag::kNoRimLighting;
+			data.fallOffExponent = 1.0f;
+			data.fov = 90.0f;
+			data.nearDistance = 7.217f;
+			data.flickerPeriodRecip = data.flickerIntensityAmplitude = data.flickerMovementAmplitude = 0.0f;
+			data.attenConstant = 0.0f;
+			data.attenScalar = 1.0f;
+			data.attenExponent = 2.0f;
+			data.godrayNearClipDistance = 0.0f;
+			form->fade = 0.0f;  // dark until the first UpdateLight
+			return form;
+		}
+
+		// Every frame while a light is on, on the main thread.
+		void UpdateLight()
+		{
+			const std::scoped_lock lock{ g_lightLock };
+			if (!g_light.source) return;
+			const auto now = std::chrono::steady_clock::now();
+			const std::chrono::duration<double> passed = now - std::exchange(g_light.frame, now);
+			if (GamePaused()) return;
+			g_light.elapsed += std::min(passed.count(), 0.1);
+			if (const auto level = LightLevel(g_light.look, g_light.start, g_light.elapsed, g_light.seconds)) g_light.source->dimmer = *level;
+			else RemoveLight();
+		}
+
+		void StartLight(const Action& a_action)
+		{
+			LightLook look;
+			{
+				const std::scoped_lock lock{ g_artLock };
+				const auto it = std::ranges::find_if(g_lights, [&](const LightLook& a_look) { return text::EqualsIgnoreCase(a_look.name, a_action.file); });
+				if (it == g_lights.end()) {
+					log::Warn("Effects: no light {}", a_action.file);
+					return;
+				}
+				look = *it;
+			}
+			auto* player = Player();
+			auto* root = player && player->loadedData ? player->loadedData->data3D.get() : nullptr;
+			if (!root) return;
+
+			const std::scoped_lock lock{ g_lightLock };
+			// A new body (after a cell change, say) leaves the old light behind with the old one.
+			if (g_light.source && g_light.root != root) RemoveLight();
+			if (!g_light.source) {
+				// GenDynamic reuses any light it finds under the node it's given, and the Pip-Boy light
+				// can sit on the root, so it gets the hips: only the legs hang from them.
+				static const RE::BSFixedString kHips{ "Pelvis" };
+				using Find_t = RE::NiAVObject* (*)(RE::NiAVObject*, const RE::BSFixedString&, bool, bool);
+				auto* hips = reinterpret_cast<Find_t>(*TryAddress(ids::BSUtilities_GetObjectByName))(root, kHips, true, true);
+				auto* node = hips ? hips->IsNode() : nullptr;
+				auto* form = LightForm(look);
+				if (!node || !form) {
+					log::Warn("Effects: no light: {}", node ? "the game would not make a light record" : "the player has no Pelvis bone");
+					return;
+				}
+				// The flags after the node are what magic effects pass: make it even if the reference has
+				// no light of its own, use the record's radius, and don't tie it to the reference. Then
+				// where to put the scene's light, a shadow bias, and no shadows forced off.
+				using Make_t = RE::NiLight* (*)(RE::TESObjectLIGH*, RE::TESObjectREFR*, RE::NiNode*, bool, bool, bool, RE::NiPointer<RE::BSLight>*, float, bool);
+				RE::NiPointer<RE::BSLight> made;
+				auto* source = reinterpret_cast<Make_t>(*TryAddress(ids::TESObjectLIGH_GenDynamic))(form, player, node, true, true, true, &made, 0.0f, false);
+				if (!source || !made) {
+					log::Warn("Effects: the game would not make a light");
+					return;
+				}
+				g_light.light = std::move(made);
+				g_light.source.reset(source);
+				g_light.root = root;
+				source->dimmer = 0.0f;
+			}
+			auto& source = *g_light.source;
+			source.diff = { look.color.r / 255.0f, look.color.g / 255.0f, look.color.b / 255.0f };
+			source.SetRadius(look.radius);
+			g_light.look = look;
+			g_light.start = source.dimmer;
+			g_light.elapsed = 0.0;
+			g_light.seconds = a_action.seconds;
+			g_light.frame = std::chrono::steady_clock::now();
+			g_lightOn = true;
+			log::Debug("Effects: Light {} for {:.1f} s", look.name, a_action.seconds);
+		}
+
 		void RunNow(const Action& a_action)
 		{
+			ExpectMainThread("an effect");
 			auto* player = Player();
 			if (!player) return;
 			const auto& ref = a_action.form;
@@ -199,6 +342,9 @@ namespace rcats::plugin
 					log::Warn("Effects: no body look {}", a_action.file);
 				}
 				break;
+			case ActionKind::kLight:
+				if (g_lightReady) StartLight(a_action);
+				break;
 			case ActionKind::kScreen:
 				if (auto* mod = Lookup<RE::TESImageSpaceModifier>(ref)) RE::ImageSpaceModifierInstanceForm::Trigger(mod, 1.0f, nullptr);
 				else missing();
@@ -217,11 +363,9 @@ namespace rcats::plugin
 				g_shake.Add(a_action.strength, a_action.seconds);
 				return;
 			}
-			if (const auto tasks = F4SE::GetTaskInterface()) {
-				tasks->AddTask([action = a_action, epoch = g_epoch.load()]() {
-					if (epoch == g_epoch) RunNow(action);
-				});
-			}
+			PostToMain([action = a_action, epoch = g_epoch.load()]() {
+				if (epoch == g_epoch) RunNow(action);
+			});
 		}
 
 		bool Interrupted()
@@ -273,6 +417,20 @@ namespace rcats::plugin
 			log::Info("Effects: hooked ThirdPersonState::Update for camera shake (vtable ID {})", id.id());
 		}
 
+		void InstallLight()
+		{
+			for (const auto* id : { &ids::TESObjectLIGH_GenDynamic, &ids::ShadowSceneNode_Singleton, &ids::ShadowSceneNode_RemoveLight, &ids::BSUtilities_GetObjectByName }) {
+				if (TryAddress(*id)) continue;
+				log::Warn("Effects: ID {} not found on this runtime; no lights", id->id());
+				return;
+			}
+			g_lightReady = true;
+			EveryMainFrame([]() {
+				if (g_lightOn) UpdateLight();
+			});
+			log::Info("Effects: lights on");
+		}
+
 		bool EngineReady()
 		{
 			const std::pair<std::string_view, const REL::ID&> needed[]{
@@ -309,6 +467,8 @@ namespace rcats::plugin
 			log::Warn("Effects: off on this runtime");
 			return false;
 		}
+		if (a_config.effectsLight) InstallLight();
+		else log::Info("Effects: lights off ([Effects] Lights = 0)");
 		if (a_config.effectsShake) InstallShake();
 		else log::Info("Effects: camera shake off ([Effects] CameraShake = 0)");
 		g_layer = std::make_unique<EffectsLayer>(LoadRules(), a_bus, EffectsLayer::Engine{ &LoadClip, &Run, &GamePaused, &Interrupted });
@@ -323,6 +483,16 @@ namespace rcats::plugin
 		{
 			const std::scoped_lock lock{ g_shakeLock };
 			g_shake.Cancel();
+		}
+		if (g_lightReady) {
+			// Loads run on a thread of their own while the main one draws the loading screen. The light
+			// is kept alive by our pointers until then, whatever happens to the body it was in.
+			PostToMain([]() {
+				const std::scoped_lock lock{ g_lightLock };
+				RemoveLight();
+			});
+			const std::scoped_lock lock{ g_lightLock };
+			g_lightForm = nullptr;  // see below
 		}
 		// Forgotten, not deleted, like the runtime idles: the engine may own or have freed them.
 		const std::scoped_lock lock{ g_artLock };

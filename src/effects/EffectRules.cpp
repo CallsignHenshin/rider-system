@@ -79,11 +79,31 @@ namespace rcats::effects
 				return a_look.glow || EqualsIgnoreCase(a_value, "Solid");
 			}
 			const std::pair<std::string_view, float*> numbers[]{ { "Brightness", &a_look.brightness }, { "EdgePower", &a_look.edgePower },
-				{ "Opacity", &a_look.opacity }, { "FadeIn", &a_look.fadeIn }, { "Rise", &a_look.rise }, { "FadeOut", &a_look.fadeOut } };
+				{ "Opacity", &a_look.opacity }, { "FadeIn", &a_look.fadeIn }, { "Dark", &a_look.dark }, { "Rise", &a_look.rise }, { "FadeOut", &a_look.fadeOut } };
 			for (const auto& [name, field] : numbers) {
 				if (!EqualsIgnoreCase(a_key, name)) continue;
 				const auto number = ParseFloat(a_value);
 				if (!number || !std::isfinite(*number) || *number < 0.0f) return false;
+				*field = *number;
+				return true;
+			}
+			return false;
+		}
+
+		bool SetLight(LightLook& a_light, std::string_view a_key, std::string_view a_value)
+		{
+			if (EqualsIgnoreCase(a_key, "Color")) {
+				const auto color = ParseColor(a_value);
+				if (color) a_light.color = *color;
+				return color.has_value();
+			}
+			const std::pair<std::string_view, float*> numbers[]{ { "Radius", &a_light.radius }, { "Brightness", &a_light.brightness },
+				{ "FadeIn", &a_light.fadeIn }, { "FadeOut", &a_light.fadeOut } };
+			for (const auto& [name, field] : numbers) {
+				if (!EqualsIgnoreCase(a_key, name)) continue;
+				const auto number = ParseFloat(a_value);
+				// Far bigger than any vanilla light would only slow the game down.
+				if (!number || !(*number >= 0.0f) || *number > 5000.0f) return false;
 				*field = *number;
 				return true;
 			}
@@ -109,6 +129,7 @@ namespace rcats::effects
 		case ActionKind::kArt: return "Art";
 		case ActionKind::kShader: return "Shader";
 		case ActionKind::kBody: return "Body";
+		case ActionKind::kLight: return "Light";
 		case ActionKind::kScreen: return "Screen";
 		case ActionKind::kShake: return "Shake";
 		}
@@ -122,7 +143,8 @@ namespace rcats::effects
 		if (fields.size() < 2 || fields.size() > 3) return std::nullopt;
 
 		std::optional<Action> action;
-		for (const auto kind : { ActionKind::kSound, ActionKind::kMesh, ActionKind::kArt, ActionKind::kShader, ActionKind::kBody, ActionKind::kScreen, ActionKind::kShake }) {
+		for (const auto kind : { ActionKind::kSound, ActionKind::kMesh, ActionKind::kArt, ActionKind::kShader, ActionKind::kBody, ActionKind::kLight,
+				 ActionKind::kScreen, ActionKind::kShake }) {
 			if (EqualsIgnoreCase(fields[0], ToString(kind))) action = Action{ .kind = kind };
 		}
 		if (!action) return std::nullopt;
@@ -131,6 +153,7 @@ namespace rcats::effects
 		case ActionKind::kSound:
 		case ActionKind::kMesh:
 		case ActionKind::kBody:
+		case ActionKind::kLight:
 			action->file = std::string(fields[1]);
 			break;
 		case ActionKind::kArt:
@@ -189,11 +212,24 @@ namespace rcats::effects
 		});
 	}
 
+	std::optional<float> LightLevel(const LightLook& a_look, float a_start, double a_elapsed, double a_seconds) noexcept
+	{
+		const auto rising = [&](double a_time) {
+			if (a_time >= a_look.fadeIn) return a_look.brightness;
+			return a_start + (a_look.brightness - a_start) * static_cast<float>(a_time / a_look.fadeIn);
+		};
+		if (a_elapsed <= a_seconds) return rising(std::max(a_elapsed, 0.0));
+		const double after = a_elapsed - a_seconds;
+		if (after >= a_look.fadeOut) return std::nullopt;
+		return rising(a_seconds) * static_cast<float>(1.0 - after / a_look.fadeOut);
+	}
+
 	EffectLoadResult ParseEffectRules(std::string_view a_text)
 	{
 		EffectLoadResult result;
 		bool inSection = false;
 		bool inLook = false;
+		bool inLight = false;
 		text::ForEachLine(a_text, [&](std::size_t a_lineNo, std::string_view a_line) {
 			const auto line = Trim(a_line.substr(0, a_line.find_first_of(";#")));
 			if (line.empty()) return;
@@ -208,7 +244,9 @@ namespace rcats::effects
 				}
 				const auto name = Trim(line.substr(1, line.size() - 2));
 				inLook = name.size() > 5 && EqualsIgnoreCase(name.substr(0, 5), "Body ");
+				inLight = name.size() > 6 && EqualsIgnoreCase(name.substr(0, 6), "Light ");
 				if (inLook) result.looks.push_back({ .name = std::string(Trim(name.substr(5))) });
+				else if (inLight) result.lights.push_back({ .name = std::string(Trim(name.substr(6))) });
 				else result.rules.push_back({ .name = std::string(name) });
 				return;
 			}
@@ -221,6 +259,10 @@ namespace rcats::effects
 			const auto value = Trim(line.substr(eq + 1));
 			if (inLook) {
 				if (!SetLook(result.looks.back(), key, value)) warn("unknown body setting or bad value");
+				return;
+			}
+			if (inLight) {
+				if (!SetLight(result.lights.back(), key, value)) warn("unknown light setting or bad value");
 				return;
 			}
 			auto& rule = result.rules.back();
@@ -264,9 +306,11 @@ namespace rcats::effects
 		for (const auto& rule : result.rules) {
 			for (const auto& text : rule.actions) {
 				const auto action = ParseAction(text);
-				if (!action || action->kind != ActionKind::kBody || action->file.contains('*')) continue;
-				const bool known = std::ranges::any_of(result.looks, [&](const BodyLook& a_look) { return EqualsIgnoreCase(a_look.name, action->file); });
-				if (!known) result.warnings.push_back(std::format("[{}] uses body look '{}', but there is no [Body {}]", rule.name, action->file, action->file));
+				if (!action || action->file.contains('*')) continue;
+				const auto named = [&](const auto& a_look) { return EqualsIgnoreCase(a_look.name, action->file); };
+				const bool missing = (action->kind == ActionKind::kBody && !std::ranges::any_of(result.looks, named)) ||
+				                     (action->kind == ActionKind::kLight && !std::ranges::any_of(result.lights, named));
+				if (missing) result.warnings.push_back(std::format("[{}] uses {} '{}', but there is no [{} {}]", rule.name, ToString(action->kind), action->file, ToString(action->kind), action->file));
 			}
 		}
 		return result;

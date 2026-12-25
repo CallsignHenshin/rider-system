@@ -6,6 +6,7 @@
 #include "EffectsHook.h"
 #include "EngineProbe.h"
 #include "InputSink.h"
+#include "MainThread.h"
 #include "PlayerContext.h"
 #include "PowerButtonHook.h"
 #include "TransformHook.h"
@@ -108,6 +109,7 @@ namespace
 	{
 		rcats::anim::AnimContext ctx;
 		rcats::plugin::ReadPlayerContext(ctx);
+		ctx.suited = rcats::plugin::WearsSuit();
 		if (g_input && g_input->IsBlocking()) {
 			ctx.states |= rcats::anim::Bit(rcats::anim::State::kBlocking);
 		}
@@ -141,6 +143,9 @@ namespace
 			if (g_animSupport.CodeReady()) {
 				auto idle = std::make_unique<rcats::plugin::DynamicIdleBackend>(g_animSupport, g_config.anim.idleTemplate);
 				g_idleBackend = idle.get();
+				g_bus.Subscribe<rcats::input::FrameEvent>([](const rcats::input::FrameEvent& a_event) {
+					g_idleBackend->OnFrame(a_event.time, rcats::plugin::GamePaused());
+				});
 				backend = std::move(idle);
 			} else {
 				rcats::log::Warn("Anim: Backend = idle needs SetupSpecialIdle, which failed its check; using the log backend");
@@ -222,6 +227,11 @@ namespace
 			rcats::log::Warn("Effects: needs the Input layer, and AnimReplacer with Backend = idle; off");
 			return false;
 		}
+		if (!rcats::plugin::MainThreadReady()) {
+			// Putting meshes and lights in the scene while it is being drawn can crash the game.
+			rcats::log::Warn("Effects: needs the main thread hook; off");
+			return false;
+		}
 		return rcats::plugin::InstallEffects(g_bus, g_config);
 	}
 
@@ -288,7 +298,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 	auto loaded = rcats::LoadConfig(kConfigPath);
 	g_config = std::move(loaded.config);
 
-	F4SE::Init(a_f4se, { .logLevel = ToRexLevel(g_config.logLevel), .trampoline = true, .trampolineSize = 256 });
+	F4SE::Init(a_f4se, { .logLevel = ToRexLevel(g_config.logLevel), .trampoline = true, .trampolineSize = 512 });
 
 	rcats::log::SetSink(&ForwardToRex);
 	rcats::log::SetLevel(g_config.logLevel);
@@ -302,12 +312,21 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 		rcats::log::Warn("Config: {}", warning);
 	}
 
+	if (!g_config.mainThread) {
+		rcats::log::Info("Main thread: hook disabled by config ([General] MainThread = 0)");
+	} else if (!rcats::plugin::InstallMainThread()) {
+		rcats::log::Warn("Main thread: not hooked; animations and the suit run as F4SE tasks, and there are no effects");
+	}
+
 	g_layers.Register(rcats::LayerId::kInput, &InstallInput);
 	g_layers.Register(rcats::LayerId::kAnimReplacer, &InstallAnimReplacer);
 	g_layers.Register(rcats::LayerId::kCombo, &InstallCombo);
 	g_layers.Register(rcats::LayerId::kTransform, &InstallTransform);
 	g_layers.Register(rcats::LayerId::kEffects, &InstallEffects);
 	g_layers.InstallAll(g_config);
+	if (g_anim && !g_layers.IsActive(rcats::LayerId::kTransform)) {
+		rcats::log::Warn("Without the Transform layer there is no suit: only attack rules with Suit = Any or Off will play");
+	}
 
 	const auto messaging = F4SE::GetMessagingInterface();
 	if (!messaging || !messaging->RegisterListener(&OnMessage)) {

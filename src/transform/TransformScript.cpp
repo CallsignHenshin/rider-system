@@ -107,6 +107,24 @@ namespace rcats::transform
 				}
 				return;
 			}
+			if (EqualsIgnoreCase(section, "Buff")) {
+				if (EqualsIgnoreCase(key, "CarryAnything")) {
+					if (const auto on = text::ParseBool(value)) setup.buff.carryAnything = *on;
+					else warn("expected 1 or 0, got");
+					return;
+				}
+				struct Field { std::string_view name; float* value; float min; float max; };
+				for (const auto& field : { Field{ "Attack", &setup.buff.attack, 0.1f, 100.0f }, Field{ "Health", &setup.buff.health, 0.1f, 100.0f },
+						 Field{ "Stamina", &setup.buff.stamina, 0.1f, 100.0f }, Field{ "Toughness", &setup.buff.toughness, 0.0f, 10000.0f },
+						 Field{ "Resistances", &setup.buff.resistances, 0.0f, 10000.0f } }) {
+					if (!EqualsIgnoreCase(key, field.name)) continue;
+					if (const auto number = ParseFloat(value); number && *number >= field.min && *number <= field.max) *field.value = *number;
+					else warn(std::format("expected {} to {}, got", field.min, field.max));
+					return;
+				}
+				warn("unknown setting");
+				return;
+			}
 			auto* sequence = EqualsIgnoreCase(section, "Henshin") ? &setup.henshin :
 			                 EqualsIgnoreCase(section, "HenshinFull") ? &setup.henshinFull :
 			                 EqualsIgnoreCase(section, "Revert") ? &setup.revert : nullptr;

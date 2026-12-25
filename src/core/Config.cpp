@@ -105,6 +105,11 @@ namespace rcats
 						else BadValue(a_key, a_value);
 						return;
 					}
+					if (EqualsIgnoreCase(a_key, "MainThread")) {
+						if (const auto on = ParseBool(a_value)) cfg.mainThread = *on;
+						else BadValue(a_key, a_value);
+						return;
+					}
 				} else if (EqualsIgnoreCase(_section, "Layers")) {
 					if (const auto id = ParseLayerId(a_key)) {
 						if (const auto on = ParseBool(a_value)) cfg.layers[static_cast<std::size_t>(*id)] = *on;
@@ -133,6 +138,11 @@ namespace rcats
 						else BadValue(a_key, a_value);
 						return;
 					}
+					if (EqualsIgnoreCase(a_key, "Buff")) {
+						if (const auto on = ParseBool(a_value)) cfg.transformBuff = *on;
+						else BadValue(a_key, a_value);
+						return;
+					}
 					if (EqualsIgnoreCase(a_key, "Camera")) {
 						if (const auto on = ParseBool(a_value)) cfg.transformCamera = *on;
 						else BadValue(a_key, a_value);
@@ -141,6 +151,11 @@ namespace rcats
 				} else if (EqualsIgnoreCase(_section, "Effects")) {
 					if (EqualsIgnoreCase(a_key, "CameraShake")) {
 						if (const auto on = ParseBool(a_value)) cfg.effectsShake = *on;
+						else BadValue(a_key, a_value);
+						return;
+					}
+					if (EqualsIgnoreCase(a_key, "Lights")) {
+						if (const auto on = ParseBool(a_value)) cfg.effectsLight = *on;
 						else BadValue(a_key, a_value);
 						return;
 					}

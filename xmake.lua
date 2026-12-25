@@ -61,11 +61,14 @@ target("R-CATS", function()
         set_installdir(path.join(get_config("mods_dir"), "R-CATS"))
     end
 
-    -- Our own textures (tools/make_textures.py) are replaced every time; the INIs are seeded once
+    -- Our own textures and meshes (tools/make_*.py) are replaced every time; the INIs are seeded once
     -- and never overwritten, so in-game tuning survives rebuilds.
     after_install(function(target)
         for _, file in ipairs(os.files(path.join(os.projectdir(), "res/Textures/R-CATS/*.dds"))) do
             os.cp(file, path.join(target:installdir(), "Textures/R-CATS", path.filename(file)))
+        end
+        for _, file in ipairs(os.files(path.join(os.projectdir(), "res/Meshes/R-CATS/FX/*.nif"))) do
+            os.cp(file, path.join(target:installdir(), "Meshes/R-CATS/FX", path.filename(file)))
         end
         for _, name in ipairs({ "R-CATS.ini", "R-CATS_Anims.ini", "R-CATS_Combos.ini", "R-CATS_Effects.ini", "R-CATS_Transform.ini" }) do
             local dst = path.join(target:installdir(), "F4SE/Plugins", name)

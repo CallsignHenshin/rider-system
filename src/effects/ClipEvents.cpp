@@ -48,6 +48,7 @@ namespace rcats::effects
 		};
 
 		// hkaAnimation and its hkaAnnotationTracks, 64-bit layout.
+		constexpr std::size_t kDuration = 0x14;
 		constexpr std::size_t kTracks = 0x28;
 		constexpr std::size_t kTrackStride = 0x18;       // name, then the array of annotations
 		constexpr std::size_t kTrackAnnotations = 0x08;
@@ -56,7 +57,7 @@ namespace rcats::effects
 		constexpr std::size_t kArrayCount = 0x08;
 	}
 
-	std::optional<std::vector<ClipEvent>> ReadClipEvents(std::string_view a_file)
+	std::optional<ClipInfo> ReadClip(std::string_view a_file)
 	{
 		const Bytes file{ a_file };
 		if (file.At<std::uint32_t>(0) != 0x57E0E057u || file.At<std::uint32_t>(4) != 0x10C0C010u || file.At<std::uint8_t>(0x10) != 8) {
@@ -90,7 +91,8 @@ namespace rcats::effects
 			return it != pointers.end() ? std::optional{ static_cast<std::size_t>(it->second) } : std::nullopt;
 		};
 
-		std::vector<ClipEvent> events;
+		ClipInfo info;
+		auto& events = info.events;
 		bool found = false;
 		for (std::size_t at = base + data->virtualFixups; at + 12 <= base + data->exports; at += 12) {
 			const auto object = file.At<std::int32_t>(at);
@@ -100,6 +102,9 @@ namespace rcats::effects
 			const auto type = file.Text(static_cast<std::size_t>(names->start) + static_cast<std::size_t>(*nameAt));
 			if (!type || !type->starts_with("hka") || !type->ends_with("Animation")) continue;
 			found = true;
+			if (const auto length = file.At<float>(base + static_cast<std::size_t>(*object) + kDuration); length && *length > 0.0f) {
+				info.length = std::max(info.length, static_cast<double>(*length));
+			}
 
 			const auto tracksField = static_cast<std::size_t>(*object) + kTracks;
 			const auto tracks = follow(tracksField);
@@ -121,6 +126,12 @@ namespace rcats::effects
 		}
 		if (!found) return std::nullopt;
 		std::ranges::stable_sort(events, {}, &ClipEvent::time);
-		return events;
+		return info;
+	}
+
+	std::optional<std::vector<ClipEvent>> ReadClipEvents(std::string_view a_file)
+	{
+		auto info = ReadClip(a_file);
+		return info ? std::optional{ std::move(info->events) } : std::nullopt;
 	}
 }

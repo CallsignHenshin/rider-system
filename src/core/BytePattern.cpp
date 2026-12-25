@@ -53,22 +53,52 @@ namespace rcats
 		return n;
 	}
 
+	namespace
+	{
+		// a_skip: how many bytes at the start may be anything.
+		bool MatchesFrom(std::span<const std::uint8_t> a_bytes, std::string_view a_pattern, std::size_t a_skip) noexcept;
+	}
+
 	bool MatchesPattern(std::span<const std::uint8_t> a_bytes, std::string_view a_pattern) noexcept
 	{
-		const auto length = PatternLength(a_pattern);
-		if (length == 0 || a_bytes.size() < length) {
-			return false;
+		return MatchesFrom(a_bytes, a_pattern, 0);
+	}
+
+	bool MatchesHookedPattern(std::span<const std::uint8_t> a_bytes, std::string_view a_pattern) noexcept
+	{
+		// The two jumps hook libraries write: E9 + 32-bit distance (5 bytes), and FF 25 + 32-bit
+		// distance to the address, which often follows directly (14 bytes). The last instruction
+		// a long jump cuts into may be padded, so a little more is skipped there.
+		std::size_t skip = 0;
+		if (a_bytes.size() >= 5 && a_bytes[0] == 0xE9) {
+			skip = 5;
+		} else if (a_bytes.size() >= 6 && a_bytes[0] == 0xFF && a_bytes[1] == 0x25) {
+			skip = 16;
 		}
-		std::size_t pos = 0;
-		bool ok = true;
-		ForEachToken(a_pattern, [&](int a_byte) {
-			if (a_byte >= 0 && a_bytes[pos] != static_cast<std::uint8_t>(a_byte)) {
-				ok = false;
+		// Enough has to be left to still recognise the function.
+		constexpr std::size_t kLeft = 12;
+		return skip != 0 && PatternLength(a_pattern) >= skip + kLeft && MatchesFrom(a_bytes, a_pattern, skip);
+	}
+
+	namespace
+	{
+		bool MatchesFrom(std::span<const std::uint8_t> a_bytes, std::string_view a_pattern, std::size_t a_skip) noexcept
+		{
+			const auto length = PatternLength(a_pattern);
+			if (length == 0 || a_bytes.size() < length) {
 				return false;
 			}
-			++pos;
-			return true;
-		});
-		return ok;
+			std::size_t pos = 0;
+			bool ok = true;
+			ForEachToken(a_pattern, [&](int a_byte) {
+				if (pos >= a_skip && a_byte >= 0 && a_bytes[pos] != static_cast<std::uint8_t>(a_byte)) {
+					ok = false;
+					return false;
+				}
+				++pos;
+				return true;
+			});
+			return ok;
+		}
 	}
 }

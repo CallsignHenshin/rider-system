@@ -2,7 +2,7 @@
 
     python tools/make_textures.py        writes res/Textures/R-CATS/*.dds
 
-They are grey on purpose: a [Body] look in R-CATS_Effects.ini gives them their color.
+They are grey on purpose: a [Body] look in R-CATS_Effects.ini, or the mesh, gives them their color.
 """
 import math
 import pathlib
@@ -37,11 +37,57 @@ def body_flow():
     return rows
 
 
-def write_dds(path, grey):
-    """Uncompressed B8G8R8A8 with mips, the format of vanilla's small gradient textures."""
+def wisp():
+    """One torn streak of energy: along u, fading at both ends and to both sides."""
+    bend, tear = wave_field(3, 6, 2), wave_field(5, 40, 14)
+    rows = []
+    for j in range(SIZE):
+        for i in range(SIZE):
+            x, y = i / SIZE, j / SIZE
+            across = (y - 0.5 - 0.16 * bend(x, 0.3)) / 0.17
+            ends = math.sin(math.pi * x) ** 1.3
+            strands = 0.55 + 1.3 * tear(0.35 * x, y)  # stretched along the streak
+            edge = min(1.0, 8 * y, 8 * (1 - y))
+            rows.append(min(1.0, max(0.0, math.exp(-across * across) * ends * strands * edge)))
+    return rows
+
+
+def smoke():
+    """A puff that hides everything behind its middle, with a billowing edge."""
+    lumps, curls = wave_field(21, 14, 4), wave_field(23, 40, 12)
+    rows = []
+    for j in range(SIZE):
+        for i in range(SIZE):
+            x, y = i / SIZE, j / SIZE
+            r = 2 * math.hypot(x - 0.5, y - 0.5)
+            reach = 0.84 + 0.35 * lumps(x, y) + 0.2 * curls(x, y)
+            rows.append(min(1.0, max(0.0, min((reach - r) / 0.22, 5 * (1 - r)))))
+    return rows
+
+
+def smoke_puffs():
+    """Four different soft puffs in a 2 x 2 grid, for particles that each show one quarter of the texture.
+
+    Every puff ends before its quarter does: hundreds pile up, so even a faint edge would show as a square.
+    """
+    half, rows = SIZE // 2, [0.0] * (SIZE * SIZE)
+    for n in range(4):
+        lumps, curls = wave_field(31 + n, 12, 3), wave_field(41 + n, 40, 10)
+        for j in range(half):
+            for i in range(half):
+                x, y = i / half, j / half
+                r = 2 * math.hypot((i + 0.5) / half - 0.5, (j + 0.5) / half - 0.5)
+                reach = 0.8 + 0.5 * lumps(x, y) + 0.35 * curls(x, y)
+                soft = min(1.0, max(0.0, (reach - r) / 0.6)) * min(1.0, max(0.0, (0.94 - r) / 0.25))
+                rows[(j + half * (n // 2)) * SIZE + i + half * (n % 2)] = soft * soft * (3 - 2 * soft)
+    return rows
+
+
+def write_dds(path, grey, as_alpha=False):
+    """Uncompressed B8G8R8A8 with mips, the format of vanilla's small gradient textures. as_alpha: white, and grey is how solid it is."""
     levels, size, data, count = grey, SIZE, b"", 0
     while True:
-        data += b"".join(bytes((v, v, v, 255)) for v in (round(g * 255) for g in levels))
+        data += b"".join(bytes((255, 255, 255, v) if as_alpha else (v, v, v, 255)) for v in (round(g * 255) for g in levels))
         count += 1
         if size == 1:
             break
@@ -58,3 +104,6 @@ if __name__ == "__main__":
     out = pathlib.Path(__file__).resolve().parent.parent / "res" / "Textures" / "R-CATS"
     out.mkdir(parents=True, exist_ok=True)
     write_dds(out / "BodyFlow.dds", body_flow())
+    write_dds(out / "Wisp.dds", wisp())
+    write_dds(out / "Smoke.dds", smoke(), as_alpha=True)
+    write_dds(out / "SmokePuffs.dds", smoke_puffs(), as_alpha=True)

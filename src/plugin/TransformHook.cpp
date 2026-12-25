@@ -6,9 +6,11 @@
 #include "GameEffects.h"
 #include "InputQueue.h"
 #include "InputSink.h"
+#include "MainThread.h"
 #include "PlayerGuard.h"
 #include "PlayerContext.h"
 #include "SafeID.h"
+#include "SuitBuff.h"
 
 #include "anim/AnimReplacer.h"
 #include "core/Log.h"
@@ -33,6 +35,7 @@ namespace rcats::plugin
 		KeyList g_keys;
 		std::function<bool()> g_isBlocking;
 		bool g_dataReady{ false };
+		std::atomic<const RE::TESForm*> g_suitForm{ nullptr };  // for WearsSuit; plugin forms are never freed
 		bool g_guardHenshin{ false };  // [Transform] Invulnerable
 
 		using ThirdPersonUpdate_t = void (*)(RE::TESCameraState*, RE::BSTSmartPointer<RE::TESCameraState>&);
@@ -270,6 +273,7 @@ namespace rcats::plugin
 			if (!file) {
 				log::Info("Transform: {} not found; nothing to transform into", kSetupPath);
 				g_setup = {};
+				g_suitForm = nullptr;
 				return;
 			}
 			std::stringstream text;
@@ -279,6 +283,8 @@ namespace rcats::plugin
 				log::Warn("Transform: R-CATS_Transform.ini {}", warning);
 			}
 			g_setup = std::move(loaded.setup);
+			SetSuitBuff(g_setup.buff);
+			g_suitForm = g_setup.suit ? Lookup(*g_setup.suit) : nullptr;
 		}
 
 		// Null if there is none to play: the hand-written shots are used instead, if any.
@@ -412,11 +418,9 @@ namespace rcats::plugin
 			g_path.Advance(step);
 			if (g_guardLeft > 0.0 && (g_guardLeft -= step) <= 0.0) SetPlayerGuard(false);
 			g_sequencer.Advance(step, [](const Step& a_step) {
-				if (const auto tasks = F4SE::GetTaskInterface()) {
-					tasks->AddTask([step = a_step, suit = g_setup.suit, belt = g_setup.belt, over = g_setup.beltOverSuit, epoch = g_epoch.load()]() {
-						if (epoch == g_epoch) RunStep(step, suit, belt, over);
-					});
-				}
+				PostToMain([step = a_step, suit = g_setup.suit, belt = g_setup.belt, over = g_setup.beltOverSuit, epoch = g_epoch.load()]() {
+					if (epoch == g_epoch) RunStep(step, suit, belt, over);
+				});
 			});
 		}
 
@@ -631,6 +635,19 @@ namespace rcats::plugin
 		g_guardHenshin = a_config.transformInvulnerable;
 		if (g_guardHenshin) InstallPlayerGuard();
 		else log::Info("Transform: henshin can be interrupted ([Transform] Invulnerable = 0)");
+		if (a_config.transformBuff) {
+			InstallSuitBuff();
+			// Watched rather than switched by the sequences: the suit can also come on or off in the
+			// Pip-Boy, or be worn already in a loaded save.
+			a_bus.Subscribe<input::FrameEvent>([](const input::FrameEvent& a_event) {
+				static std::atomic<double> next{ 0.0 };
+				if (a_event.time < next && next - a_event.time < 1.0) return;
+				next = a_event.time + 0.1;
+				SetSuitBuffActive(WearsSuit());
+			});
+		} else {
+			log::Info("Transform: the suit gives no stats ([Transform] Buff = 0)");
+		}
 		if (a_config.transformCamera) InstallCamera();
 		else log::Info("Transform: camera shots off ([Transform] Camera = 0)");
 		return true;
@@ -651,9 +668,17 @@ namespace rcats::plugin
 			g_setup.beltOverSuit ? found(*g_setup.beltOverSuit) : "not set");
 	}
 
+	bool WearsSuit()
+	{
+		const auto* suit = g_suitForm.load();
+		auto* player = suit ? Player() : nullptr;
+		return player && Find(*player, suit).worn;
+	}
+
 	void ResetTransform()
 	{
 		++g_epoch;
+		SetSuitBuffActive(false);
 		const std::scoped_lock lock{ g_lock };
 		g_sequencer.Cancel();
 		CancelCamera();

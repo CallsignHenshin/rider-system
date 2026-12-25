@@ -56,6 +56,15 @@ namespace rcats::anim
 	[[nodiscard]] std::optional<Direction> ParseDirection(std::string_view a_text) noexcept;
 	[[nodiscard]] std::optional<State> ParseState(std::string_view a_text) noexcept;
 
+	// Whether the player has to be transformed. Attacks and blocks stay the game's own until the suit
+	// is on, unless a rule says otherwise.
+	enum class Suit : std::uint8_t
+	{
+		kOn,
+		kOff,
+		kAny,
+	};
+
 	// Everything a rule can test, filled in when an animation is wanted.
 	struct AnimContext
 	{
@@ -65,6 +74,7 @@ namespace rcats::anim
 		std::string stance{};  // free-form tag set by Combo/Movement later; empty = none
 		std::string form{};    // free-form tag set by Transform later; empty = base form
 		StateMask states{ 0 };
+		bool suited{ false };  // wearing the transformation suit
 		// Whether an attack or block clip could play at all (weapon drawn, right camera and
 		// body, not staggered or down). Not a rule condition: when false, vanilla always plays.
 		bool canPlay{ true };
@@ -92,6 +102,7 @@ namespace rcats::anim
 		std::vector<std::string> forms{};
 		StateMask requiredStates{ 0 };
 		StateMask forbiddenStates{ 0 };
+		Suit suit{ Suit::kOn };  // rules for Idle: kAny unless set
 		int priority{ 0 };
 		std::string clip;    // .hkx path, relative to Data\Meshes (as the engine expects)
 		std::vector<ComboHit> hits{};  // strings only, which have no clip

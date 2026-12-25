@@ -23,6 +23,9 @@ namespace rcats::plugin
 	// At kGameDataReady: checks that the configured belt, suit and effects exist, and logs it.
 	void TransformDataReady();
 
+	// Is the player wearing the suit from R-CATS_Transform.ini? Takes no R-CATS lock.
+	bool WearsSuit();
+
 	// Before a save loads or a new game starts: forget the running sequence and stored outfit.
 	void ResetTransform();
 }

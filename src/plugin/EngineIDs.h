@@ -73,6 +73,12 @@ namespace rcats::plugin::ids
 	inline constexpr REL::ID BGSObjectInstance_ctor{ 1095748, 2197563, 2197563 };
 	inline constexpr REL::ID TESObjectREFR_ApplyArtObject{ 357908, 2205200, 2205200 };
 	inline constexpr REL::ID TESObjectREFR_ApplyEffectShader{ 652173, 2205201, 2205201 };
+	// Effect lights: made, registered and taken away the way magic effects light their target (OG
+	// 1486345 / 1033411, AE 2226089 / 2226090), compared by disassembly on both (2026-12-24).
+	inline constexpr REL::ID TESObjectLIGH_GenDynamic{ 30546, 2198256, 2198256 };
+	inline constexpr REL::ID ShadowSceneNode_Singleton{ 1327069, 2712479, 2712479 };  // a pointer to the world's
+	inline constexpr REL::ID ShadowSceneNode_RemoveLight{ 1410391, 2317464, 2317464 };
+	inline constexpr REL::ID BSUtilities_GetObjectByName{ 843650, 2274841, 2274841 };
 	inline constexpr REL::ID ImageSpaceModifier_Trigger{ 179769, 2199906, 2199906 };
 	inline constexpr REL::ID BSAudioManager_Singleton{ 1321158, 2703058, 2703058 };
 	inline constexpr REL::ID BSAudioManager_GetSoundHandleByFile{ 37039, 2267103, 2267103 };
@@ -110,6 +116,22 @@ namespace rcats::plugin::ids
 	inline constexpr std::string_view kStaggerPrologueAE = "48 89 5C 24 20 55 57 41 57 48 81 EC B0 00 00 00";
 	// sub rsp,38h / cmp qword [rcx+8],0 / je
 	inline constexpr std::string_view kKnockPrologue = "48 83 EC 38 48 83 79 08 00 74 29";
+
+	// Suit buff; compared by disassembly on OG and AE (2026-12-24). Overencumbered: every use of the
+	// rule (movement, sprint, fast travel, messages, the script condition) calls this one function.
+	inline constexpr REL::ID ActorValue_Singleton{ 405390, 2189587, 2189587 };
+	inline constexpr REL::ID BSPointerHandle_GetSmartPointer{ 967277, 2188681, 2188681 };
+	inline constexpr REL::ID Actor_IsOverEncumbered{ 973774, 2229869, 2229869 };
+	// Main::OnIdle: one frame, updating and then drawing. Its only caller is Main::Run (OG and AE,
+	// by disassembly, 2026-12-24); NG has the ID, and its code is checked against AE's.
+	inline constexpr REL::ID Main_OnIdle{ 633524, 2228917, 2228917 };
+	// mov [rsp+8],rbx / mov [rsp+10h],rsi / push rdi / sub rsp,40h / mov rax,[UI] / mov rdi,rcx
+	inline constexpr std::string_view kMainOnIdlePrologueOG = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 8B F9 83 B8 E0 01 00 00 00";
+	// mov rax,rsp / mov [rax+8],rbx / mov [rax+10h],rsi / mov [rax+18h],rdi / push rbp, r12-r15 / sub rsp,1C0h
+	inline constexpr std::string_view kMainOnIdlePrologueAE = "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 18 55 41 54 41 55 41 56 41 57 48 81 EC C0 01 00 00";
+	// push rbx / sub rsp,20h or 30h / cmp rcx,[the player]
+	inline constexpr std::string_view kIsOverEncumberedPrologueOG = "40 53 48 83 EC 20 48 3B 0D";
+	inline constexpr std::string_view kIsOverEncumberedPrologueAE = "40 53 48 83 EC 30 48 3B 0D";
 
 	// First bytes of SetupSpecialIdle, identical on OG and AE:
 	//   mov [rsp+10h],rbx / mov [rsp+18h],r8d / push rbp,rsi,rdi,r12-r15 / lea rbp,[rsp-17h]

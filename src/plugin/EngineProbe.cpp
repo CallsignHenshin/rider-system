@@ -8,6 +8,8 @@
 #include "core/BytePattern.h"
 #include "core/Log.h"
 
+#include <Windows.h>
+
 namespace rcats::plugin
 {
 	namespace
@@ -19,6 +21,69 @@ namespace rcats::plugin
 				out += std::format("{}{:02X}", i ? " " : "", a_bytes[i]);
 			}
 			return out;
+		}
+
+		// Name of the file whose code is at an address, or empty if it belongs to none.
+		std::string ModuleAt(std::uintptr_t a_address)
+		{
+			HMODULE module = nullptr;
+			char path[MAX_PATH]{};
+			if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+					reinterpret_cast<LPCSTR>(a_address), &module) ||
+				!GetModuleFileNameA(module, path, MAX_PATH)) {
+				return {};
+			}
+			const std::string_view full = path;
+			return std::string{ full.substr(full.find_last_of("\\/") + 1) };
+		}
+
+		bool CanRun(std::uintptr_t a_address)
+		{
+			MEMORY_BASIC_INFORMATION info{};
+			constexpr DWORD kRun = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+			// 14 bytes are read below, so they have to be in the same region.
+			return VirtualQuery(reinterpret_cast<const void*>(a_address), &info, sizeof(info)) && info.State == MEM_COMMIT &&
+			       (info.Protect & kRun) != 0 && (info.Protect & PAGE_GUARD) == 0 &&
+			       a_address + 14 <= reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+		}
+
+		// Which plugin a hook leads to, for the log. Hooks usually go through a small stub near
+		// the game's code first, so a few jumps are followed.
+		std::string HookOwner(std::uintptr_t a_address)
+		{
+			for (int i = 0; i < 4 && CanRun(a_address); ++i) {
+				const auto* code = reinterpret_cast<const std::uint8_t*>(a_address);
+				std::int32_t distance = 0;
+				if (code[0] == 0xE9) {
+					std::memcpy(&distance, code + 1, sizeof(distance));
+					a_address += 5 + static_cast<std::intptr_t>(distance);
+				} else if (code[0] == 0xFF && code[1] == 0x25) {
+					std::memcpy(&distance, code + 2, sizeof(distance));
+					if (distance != 0) {
+						break;  // the address is somewhere else; not worth chasing
+					}
+					std::memcpy(&a_address, code + 6, sizeof(a_address));
+				} else {
+					break;
+				}
+			}
+			const auto name = ModuleAt(a_address);
+			return name.empty() ? "another plugin" : name;
+		}
+
+		// Is this the function we expect, so that calling it is safe? Another plugin's hook at its
+		// start is fine: the game's own calls go through it too.
+		bool SafeToCall(std::string_view a_name, std::uintptr_t a_address, std::string_view a_pattern)
+		{
+			const std::span code{ reinterpret_cast<const std::uint8_t*>(a_address), PatternLength(a_pattern) };
+			if (MatchesPattern(code, a_pattern)) {
+				return true;
+			}
+			if (!MatchesHookedPattern(code, a_pattern)) {
+				return false;
+			}
+			log::Info("Anim: {} is hooked by {}; calling it through that hook", a_name, HookOwner(a_address));
+			return true;
 		}
 	}
 
@@ -36,9 +101,9 @@ namespace rcats::plugin
 		// The .text section is always readable, so peeking at the first bytes is safe.
 		const auto length = PatternLength(ids::kSetupSpecialIdlePrologue);
 		const auto code = reinterpret_cast<const std::uint8_t*>(*address);
-		if (!MatchesPattern({ code, length }, ids::kSetupSpecialIdlePrologue)) {
-			// Either the ID points at the wrong function on this runtime, or another plugin
-			// has patched its start. Either way, calling it isn't safe.
+		if (!SafeToCall("SetupSpecialIdle", *address, ids::kSetupSpecialIdlePrologue)) {
+			// The ID points at the wrong function on this runtime, or another plugin has changed
+			// more than its start. Either way, calling it isn't safe.
 			log::Warn("Anim: SetupSpecialIdle (ID {}) code doesn't match the expected prologue; found {}",
 				id.id(), HexBytes(code, length));
 			return support;
@@ -50,7 +115,7 @@ namespace rcats::plugin
 
 		const auto& cancelID = ids::CancelDynamicIdleLoad;
 		const auto matches = [](std::uintptr_t a_address, std::string_view a_pattern) {
-			return MatchesPattern({ reinterpret_cast<const std::uint8_t*>(a_address), PatternLength(a_pattern) }, a_pattern);
+			return SafeToCall("CancelDynamicIdleLoad", a_address, a_pattern);
 		};
 		if (const auto cancel = TryAddress(cancelID);
 			cancel && (matches(*cancel, ids::kCancelDynamicIdleLoadPrologueAE) || matches(*cancel, ids::kCancelDynamicIdleLoadPrologueOG))) {

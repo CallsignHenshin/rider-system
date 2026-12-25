@@ -2,6 +2,7 @@
 
 #include "core/FormRef.h"
 #include "transform/CameraScript.h"
+#include "transform/SuitBuff.h"
 
 #include <cstdint>
 #include <functional>
@@ -58,6 +59,7 @@ namespace rcats::transform
 		Sequence henshin;      // the quick one, for fights
 		Sequence henshinFull;  // optional: with no enemies around
 		Sequence revert;
+		SuitBuff buff;
 
 		[[nodiscard]] bool Usable() const noexcept { return belt && suit; }
 		[[nodiscard]] const Sequence& Pick(bool a_suitWorn, bool a_enemiesNear) const noexcept;

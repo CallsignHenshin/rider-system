@@ -19,6 +19,7 @@ namespace rcats::effects
 		kArt,     // ARTO attached to the player
 		kShader,  // EFSH on the player's body
 		kBody,    // one of the file's own [Body name] looks, on the player's body
+		kLight,   // one of the file's own [Light name] lights, on the player
 		kScreen,  // IMAD on the screen
 		kShake    // camera shake
 	};
@@ -27,12 +28,12 @@ namespace rcats::effects
 	struct Action
 	{
 		ActionKind kind{ ActionKind::kSound };
-		std::string file;         // kSound, kMesh; kBody: the look's name
+		std::string file;         // kSound, kMesh; kBody, kLight: the look's name
 		FormRef form;             // kArt, kShader, kScreen
 		float seconds{ 1.0f };    // how long it lasts
 		float strength{ 0.0f };   // kShake
 	};
-	// "Sound, file" / "Mesh, file, seconds" / "Art|Shader, form[, seconds]" / "Body, look[, seconds]" /
+	// "Sound, file" / "Mesh, file, seconds" / "Art|Shader, form[, seconds]" / "Body|Light, look[, seconds]" /
 	// "Screen, form" / "Shake, strength[, seconds]"
 	[[nodiscard]] std::optional<Action> ParseAction(std::string_view a_text);
 
@@ -78,14 +79,31 @@ namespace rcats::effects
 		float tileV{ 1.0f };
 		float opacity{ 1.0f };
 		float fadeIn{ 0.0f };       // seconds until it covers the body
+		float dark{ 0.0f };         // seconds it stays black first
 		float rise{ 0.0f };         // seconds until the color is at full brightness; black before
 		float fadeOut{ 0.5f };      // seconds, after the action's own
 		bool glow{ false };         // add light instead of covering: black parts show the body
 	};
 
+	// [Light name]: a real light at the player's hips, on everything around them. One at a time; a new
+	// one takes over from where the last was.
+	struct LightLook
+	{
+		std::string name;
+		Color color{ 255, 255, 255 };
+		float radius{ 300.0f };    // game units; a person is about 120 tall
+		float brightness{ 3.0f };  // vanilla explosions are 5 to 10
+		float fadeIn{ 0.1f };      // seconds
+		float fadeOut{ 0.5f };     // seconds, after the action's own
+	};
+	// How bright it is a_elapsed seconds after an action of a_seconds started it at a_start; nothing
+	// once it's over.
+	[[nodiscard]] std::optional<float> LightLevel(const LightLook& a_look, float a_start, double a_elapsed, double a_seconds) noexcept;
+
 	struct EffectLoadResult
 	{
 		std::vector<BodyLook> looks;
+		std::vector<LightLook> lights;
 		std::vector<EffectRule> rules;
 		std::vector<std::string> warnings;
 	};

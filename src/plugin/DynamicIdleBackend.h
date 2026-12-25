@@ -3,6 +3,7 @@
 #include "EngineProbe.h"
 
 #include "anim/AnimBackend.h"
+#include "anim/ClipTimer.h"
 
 namespace rcats::plugin
 {
@@ -15,9 +16,8 @@ namespace rcats::plugin
 	// behavior graph from a vanilla dyn_ idle (the template), point it at our clip, and start
 	// it the same way Papyrus Actor.PlayIdle does: AIProcess::SetupSpecialIdle.
 	//
-	// Threading: Play/Stop arrive on input threads; everything that touches the game runs in
-	// an F4SE task. Tasks do not run on one fixed thread: in-game on AE (2026-12-21) they ran on
-	// five different worker threads, so the idle cache is locked. Forms are created on first
+	// Threading: Play/Stop arrive on input threads and Reset on the loading thread; everything that
+	// touches the game runs on the main thread (MainThread.h), so the idle cache is locked. Forms are created on first
 	// use and dropped when a save loads, because the engine may clear out runtime forms then.
 	class DynamicIdleBackend final : public anim::AnimBackend
 	{
@@ -34,10 +34,14 @@ namespace rcats::plugin
 		// succeeds, Play returns false (vanilla plays).
 		bool OnGameDataReady();
 
+		// Every frame, with Input's clock: ends clips that can't end themselves.
+		void OnFrame(double a_now, bool a_paused);
+
 	private:
 		// a_held: the clip has to last until Stop, so it's played through a looping event.
 		void PlayNow(const std::string& a_clip, const std::string& a_ruleName, bool a_held);
-		void StopNow();
+		// a_clip: the number of the clip to end, or nothing for whichever plays.
+		void StopNow(std::optional<std::uint32_t> a_clip = std::nullopt);
 		// Which of the graph's states plays the clip.
 		enum class State : std::uint8_t { kFirst, kSecond, kHeld };
 		RE::TESIdleForm* GetOrCreateIdle(const std::string& a_clip, State a_state);
@@ -53,7 +57,10 @@ namespace rcats::plugin
 		std::mutex _idlesLock;
 		std::map<std::pair<std::string, State>, RE::TESIdleForm*> _idles;  // guarded by _idlesLock
 		State _lastState{ State::kHeld };  // of the last clip started; guarded by _idlesLock
-		std::string _heldFile;  // same; the engine's active file right after our held clip started
-		std::chrono::steady_clock::time_point _heldSince;  // same; when that was
+		// Of the last clip that needs us to end it (held, or in the second state). Same lock.
+		std::string _endFile;  // the engine's active file right after it started
+		std::chrono::steady_clock::time_point _endSince;  // when that was
+		anim::ClipTimer _endTimer;  // second state only
+		std::uint32_t _clipNumber{ 0 };  // of the last clip started, so a late stop can't hit the next one
 	};
 }

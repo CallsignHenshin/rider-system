@@ -12,6 +12,9 @@ namespace rcats::plugin
 	// command's setter writes; if the player already had it on, it is left on.
 	void InstallPlayerGuard();
 
+	// The hook on every hit, shared with SuitBuff. False if this runtime doesn't have it.
+	bool InstallHitHook();
+
 	void SetPlayerGuard(bool a_up);
 	[[nodiscard]] bool PlayerGuarded() noexcept;
 

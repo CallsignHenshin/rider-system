@@ -78,6 +78,7 @@ namespace rcats::anim
 					_current->source = std::string(_source);
 					if (_combos) _current->slot = Slot::kLightAttack;
 					_hasSlot = false;
+					_hasSuit = false;
 					_skipping = false;
 					return;
 				}
@@ -116,6 +117,7 @@ namespace rcats::anim
 					Warn(std::format("rule [{}] has no Slot, skipped", rule.name));
 					return;
 				}
+				if (!_hasSuit && rule.slot == Slot::kIdle) rule.suit = Suit::kAny;
 				if (rule.requiredStates & rule.forbiddenStates) {
 					Warn(std::format("rule [{}] both requires and forbids the same state, so it can never match", rule.name));
 				}
@@ -201,6 +203,12 @@ namespace rcats::anim
 					ParseTags(a_value, rule.stances);
 				} else if (EqualsIgnoreCase(a_key, "Form")) {
 					ParseTags(a_value, rule.forms);
+				} else if (EqualsIgnoreCase(a_key, "Suit")) {
+					_hasSuit = true;
+					if (IsAny(a_value)) rule.suit = Suit::kAny;
+					else if (EqualsIgnoreCase(a_value, "On")) rule.suit = Suit::kOn;
+					else if (EqualsIgnoreCase(a_value, "Off")) rule.suit = Suit::kOff;
+					else BadValue(a_key, a_value);
 				} else if (EqualsIgnoreCase(a_key, "State")) {
 					rule.requiredStates = 0;
 					rule.forbiddenStates = 0;
@@ -236,6 +244,7 @@ namespace rcats::anim
 			std::size_t _lineNo{ 0 };
 			bool _combos;  // reading attack strings
 			bool _hasSlot{ false };
+			bool _hasSuit{ false };
 			bool _bad{ false };
 			bool _skipping{ false };
 		};
@@ -288,6 +297,7 @@ namespace rcats::anim
 	bool AnimRule::Matches(const AnimContext& a_ctx) const noexcept
 	{
 		return slot == a_ctx.slot &&
+		       (suit == Suit::kAny || (suit == Suit::kOn) == a_ctx.suited) &&
 		       AnyOrContains(directions, a_ctx.direction) &&
 		       AnyOrContains(weapons, a_ctx.weapon) &&
 		       AnyOrContainsTag(stances, a_ctx.stance) &&
